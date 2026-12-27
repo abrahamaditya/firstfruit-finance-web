@@ -1421,13 +1421,11 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .giving-choice-path{display:flex;align-items:center;gap:7px;padding:0 3px;color:var(--ink-faint);font-size:12px;font-weight:700}
 .giving-choice-separator{color:var(--mint);font-size:15px;line-height:1}
 .giving-choice-grid{display:grid;gap:7px}
-.giving-choice{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:58px;padding:10px 13px;border:1px solid var(--line);border-radius:14px;background:var(--surface-2);color:var(--ink);font-family:var(--sans);text-align:left;cursor:pointer;transition:background .16s,border-color .16s}
+.giving-choice{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:48px;padding:10px 13px;border:1px solid var(--line);border-radius:14px;background:var(--surface-2);color:var(--ink);font-family:var(--sans);text-align:left;cursor:pointer;transition:background .16s,border-color .16s}
 .giving-choice:hover{background:var(--surface-3)}
 .giving-choice:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
 .giving-choice.selected{border-color:var(--mint);background:color-mix(in srgb,var(--mint) 10%,var(--surface-2))}
-.giving-choice-text{display:grid;gap:2px;min-width:0}
-.giving-choice-text strong{font-size:12.5px;font-weight:750;line-height:1.3}
-.giving-choice-text small{color:var(--ink-faint);font-size:12px;font-weight:600;line-height:1.3}
+.giving-choice strong{min-width:0;font-size:13px;font-weight:750;line-height:1.3}
 .giving-choice-indicator{display:grid;place-items:center;flex:0 0 auto;width:20px;height:20px;border:1.5px solid var(--ink-faint);border-radius:50%}
 .giving-choice.selected .giving-choice-indicator{border-color:var(--mint);background:var(--mint);color:var(--bg)}
 .giving-choice-indicator svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}

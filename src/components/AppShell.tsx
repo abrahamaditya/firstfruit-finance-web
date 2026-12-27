@@ -38,7 +38,6 @@ import { walletProduct, walletProductsFor } from '../core/wallet-products';
 import {
   CATEGORY_CUSTOM,
   CategoryOption,
-  GIVING_LABELS_ID,
   INCOME_TREE,
   PILLAR_EXPENSE_TREE,
   RECEIVABLE_SETTLEMENT_CATEGORY,
@@ -485,11 +484,11 @@ interface NotifEntry {
   icon: React.ReactNode;
 }
 const EXPENSE_PILLAR_OPTIONS: CategoryOption[] = [
-  { value: 'Needs', label: 'Needs (kebutuhan)' },
-  { value: 'Wants', label: 'Wants (keinginan)' },
-  { value: 'Giving', label: 'Giving (pemberian)' },
-  { value: 'Savings', label: 'Savings (tabungan)' },
-  { value: 'Receivables', label: 'Receivables (piutang)' },
+  { value: 'Needs', label: 'Needs' },
+  { value: 'Wants', label: 'Wants' },
+  { value: 'Giving', label: 'Giving' },
+  { value: 'Savings', label: 'Savings' },
+  { value: 'Receivables', label: 'Receivables' },
 ];
 
 const givingCategoryIsComplete = (form: Record<string, string>) =>
@@ -1440,7 +1439,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
             key: 'categoryDetail',
             label: 'Subkategori',
             labelOf: (f) => f.pillar === 'Giving'
-              ? f.subCategory === 'Offerings' ? 'Jenis Persembahan' : 'Tujuan Taburan'
+              ? f.subCategory === 'Offerings' ? 'Jenis Offerings' : 'Tujuan Sowing'
               : 'Subkategori',
             type: 'select',
             optionsOf: (f) => {
@@ -3722,12 +3721,11 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
                     && (field.key === 'subCategory' || field.key === 'categoryDetail') ? (() => {
                     const options = field.optionsOf?.(form) ?? [];
                     const isDetail = field.key === 'categoryDetail';
-                    const branch = GIVING_LABELS_ID[form.subCategory] ?? form.subCategory;
                     return (
                       <div className="giving-choice-step">
                         <div className="giving-choice-path" aria-hidden="true">
                           <span>Giving</span>
-                          {isDetail && <><span className="giving-choice-separator">›</span><span>{branch}</span></>}
+                          {isDetail && <><span className="giving-choice-separator">›</span><span>{form.subCategory}</span></>}
                         </div>
                         <div className="giving-choice-grid" role="radiogroup" aria-labelledby={labelId}>
                           {options.map((option) => {
@@ -3742,10 +3740,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
                                 key={option.value}
                                 onClick={() => setForm(applyFieldChange(form, field.key, option.value))}
                               >
-                                <span className="giving-choice-text">
-                                  <strong>{GIVING_LABELS_ID[option.value] ?? option.label}</strong>
-                                  <small>{option.value}</small>
-                                </span>
+                                <strong>{option.label}</strong>
                                 <span className="giving-choice-indicator" aria-hidden="true">{selected && <Check />}</span>
                               </button>
                             );
@@ -3753,7 +3748,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
                         </div>
                         {isDetail && givingCategoryIsComplete(form) && (
                           <p className="giving-choice-result" role="status">
-                            Giving › {branch} › {GIVING_LABELS_ID[form.categoryDetail] ?? form.categoryDetail}
+                            Giving › {form.subCategory} › {form.categoryDetail}
                           </p>
                         )}
                       </div>

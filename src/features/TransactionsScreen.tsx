@@ -5,7 +5,7 @@ import { useUI, useMoney, useT } from '../components/AppShell';
 import { usePeriodTransactions, useSavings, useWallets } from '../application/hooks';
 import { Up, Down, TransferCard, Plus, Search } from '../components/ui/icons';
 import { walletBrandLogo, walletProductInitial, walletShortNames } from '../core/wallet-branding';
-import { GIVING_LABELS_ID, categoryPath, categoryTone } from '../core/domain/categories';
+import { categoryPath, categoryTone } from '../core/domain/categories';
 import { isActualIncome, netWorthDirection } from '../core/domain/calculations';
 
 export default function TransactionsScreen() {
@@ -132,18 +132,12 @@ export default function TransactionsScreen() {
     const choices = categoryChoices(parent);
     if (choices.length > 0) categoryLevels.push({ parent, choices });
   });
-  const displayCategory = (name: string, parent: string[] = []) =>
-    ui.prefs.language === 'EN' || parent[0] !== 'Giving' ? name : GIVING_LABELS_ID[name] ?? name;
   // Nominal bisa dicari dengan format apa pun yang umum diketik pengguna: 30000,
   // 30.000, 30,000, atau Rp30.000 semuanya menjadi 30000.
   const amountQuery = deferredQuery.replace(/\D/g, '');
 
   const visible = scoped.filter((transaction) => {
-    const categoryTrail = categoryTrailOf(transaction);
-    const translatedCategory = categoryTrail
-      .map((name, index) => displayCategory(name, categoryTrail.slice(0, index)))
-      .join(' ');
-    const matchesText = `${transaction.note} ${transaction.merchant || ''} ${transaction.labels.join(' ')} ${translatedCategory} ${walletName(transaction.walletId) || ''} ${walletName(transaction.toWalletId) || ''} ${savingName(transaction.savingId) || ''} ${money.fmt(transaction.amount)}`
+    const matchesText = `${transaction.note} ${transaction.merchant || ''} ${transaction.labels.join(' ')} ${categoryTrailOf(transaction).join(' ')} ${walletName(transaction.walletId) || ''} ${walletName(transaction.toWalletId) || ''} ${savingName(transaction.savingId) || ''} ${money.fmt(transaction.amount)}`
       .toLowerCase().includes(deferredQuery);
     const matchesAmount = amountQuery.length > 0 && String(transaction.amount).includes(amountQuery);
     return matchesCategoryTrail(transaction, activeCategoryTrail)
@@ -225,7 +219,7 @@ export default function TransactionsScreen() {
               <div className="tx-category-level" key={parent.join('/') || 'root'}>
                 <div className="tx-category-level-heading">
                   <span>{heading}</span>
-                  {depth > 0 && <small>{parent.map((name, index) => displayCategory(name, parent.slice(0, index))).join(' › ')}</small>}
+                  {depth > 0 && <small>{parent.join(' › ')}</small>}
                 </div>
                 <div className="filter-pills sub-filter tx-category-level-pills" role="group" aria-label={heading}>
                   <button
@@ -233,7 +227,7 @@ export default function TransactionsScreen() {
                     aria-pressed={activeCategoryTrail.length === depth}
                     onClick={() => setSelectedCategoryTrail(parent)}
                   >
-                    {depth === 0 ? tr('tx.filterAllCategories') : `${tr('tx.filterAll')} ${displayCategory(parent.at(-1) ?? '', parent.slice(0, -1))}`}
+                    {depth === 0 ? tr('tx.filterAllCategories') : `${tr('tx.filterAll')} ${parent.at(-1) ?? ''}`}
                     <span className="pill-count">{scoped.filter((transaction) => matchesCategoryTrail(transaction, parent)).length}</span>
                   </button>
                   {choices.map(([name, count]) => (
@@ -243,7 +237,7 @@ export default function TransactionsScreen() {
                       aria-pressed={activeCategoryTrail[depth] === name}
                       onClick={() => setSelectedCategoryTrail([...parent, name])}
                     >
-                      {displayCategory(name, parent)}
+                      {name}
                       <span className="pill-count">{count}</span>
                     </button>
                   ))}
