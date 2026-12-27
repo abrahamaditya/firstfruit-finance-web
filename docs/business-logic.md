@@ -97,6 +97,8 @@ tagihan. Transfer antar kartu kredit tetap ditolak.
   membentuk jalur induk → anak untuk UI. Filter Transaksi dapat menyaring bertahap,
   termasuk seluruh tingkat di bawah **Giving**. Giving dihitung sebagai manfaat untuk
   orang lain pada analisis pemanfaatan.
+- Utang keluarga yang dibayarkan memakai **Giving › Sowing › Family Debt**. `Debt & Bills` di
+  bawah **Needs** hanya untuk utang lain dan biaya kartu kredit.
 - `budgetId` adalah hubungan eksplisit ke anggaran. Realisasi berasal dari transaksi
   posted yang teralokasi, bukan angka bebas yang dinaikkan oleh UI. Pembayaran kartu
   dikecualikan agar pembelian kartu tidak dihitung dua kali. Transaksi cicilan tidak

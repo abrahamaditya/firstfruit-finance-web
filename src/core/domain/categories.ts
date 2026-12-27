@@ -114,7 +114,9 @@ export const PILLAR_EXPENSE_TREE: CategoryTree = {
   },
   Giving: {
     Offerings: ['First Fruits', 'Tithe', 'Offering'],
-    Sowing: ['Family', 'Social'],
+    // Utang keluarga yang dibayarkan adalah pemberian; utang lain dan biaya kartu tetap di
+    // Needs › Debt & Bills.
+    Sowing: ['Family', 'Family Debt', 'Social'],
   },
   Savings: {
     'Emergency Fund': [],
@@ -130,6 +132,7 @@ export const GIVING_LABELS_ID: Record<string, string> = {
   Tithe: 'Persepuluhan',
   Offering: 'Persembahan',
   Family: 'Keluarga',
+  'Family Debt': 'Utang keluarga',
   Social: 'Sosial',
 };
 

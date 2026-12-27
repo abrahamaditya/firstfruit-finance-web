@@ -70,6 +70,7 @@ next-env.d.ts
 !/supabase/migrations/202612270077_edit_linked_transactions.sql
 !/supabase/migrations/202612270078_convert_expense_to_receivable.sql
 !/supabase/migrations/202612270079_delete_linked_transactions.sql
+!/supabase/migrations/202612270080_add_family_debt_category.sql
 !/supabase/tests/
 /supabase/tests/*
 !/supabase/tests/database/
