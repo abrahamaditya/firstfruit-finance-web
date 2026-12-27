@@ -1,4 +1,5 @@
 import { getBrowserSupabase } from '../infrastructure/supabase/browser';
+import { describeDbError } from '../infrastructure/supabase/error-messages';
 
 // Public VAPID key; pasangan private-nya hanya disimpan sebagai Supabase secret.
 const VAPID_PUBLIC_KEY = 'BH-bvUXbHch2X2xFRB5N8uf4t0L_vt9uug2_eQhDIONztFXNkM3IMBoM5uG98J9uZhJzZzyzvszaKoUALCwMAIQ';
@@ -28,11 +29,11 @@ export async function webPushState(): Promise<WebPushState> {
 
 export async function enableWebPush(workspaceId: string): Promise<void> {
   if (!supported()) {
-    throw new Error('Push notification belum didukung. Di iPhone/iPad, pasang PWA ke Home Screen terlebih dahulu.');
+    throw new Error('Browser ini belum mendukung notifikasi. Di iPhone atau iPad, tambahkan aplikasi ke Layar Utama dulu.');
   }
 
   const permission = await Notification.requestPermission();
-  if (permission !== 'granted') throw new Error('Izin notifikasi tidak diberikan.');
+  if (permission !== 'granted') throw new Error('Izin notifikasi ditolak. Ubah dari pengaturan browser.');
 
   const registration = await navigator.serviceWorker.register('/sw.js');
   const existing = await registration.pushManager.getSubscription();
@@ -42,7 +43,7 @@ export async function enableWebPush(workspaceId: string): Promise<void> {
   });
   const json = subscription.toJSON();
   if (!json.endpoint || !json.keys?.p256dh || !json.keys.auth) {
-    throw new Error('Browser tidak memberikan data subscription yang lengkap.');
+    throw new Error('Notifikasi gagal diaktifkan. Coba lagi.');
   }
 
   const { error } = await getBrowserSupabase().rpc('upsert_web_push_subscription', {
@@ -54,7 +55,7 @@ export async function enableWebPush(workspaceId: string): Promise<void> {
   });
   if (error) {
     if (!existing) await subscription.unsubscribe();
-    throw new Error(`Gagal menyimpan push perangkat: ${error.message}`);
+    throw new Error(describeDbError('Notifikasi gagal diaktifkan', error.message));
   }
 }
 
@@ -67,6 +68,6 @@ export async function disableWebPush(): Promise<void> {
   const { error } = await getBrowserSupabase().from('web_push_subscriptions')
     .delete()
     .eq('endpoint', subscription.endpoint);
-  if (error) throw new Error(`Gagal menonaktifkan push perangkat: ${error.message}`);
+  if (error) throw new Error(describeDbError('Notifikasi gagal dimatikan', error.message));
   await subscription.unsubscribe();
 }

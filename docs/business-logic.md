@@ -44,9 +44,9 @@ berasal dari `creditCardPosition` (`src/core/domain/credit-card.ts`).
 | Cicilan belum ditagih | Angsuran yang jatuh tempo **setelah** periode acuan. |
 | Utang kartu | Tagihan kartu + cicilan belum ditagih. Sama dengan limit terpakai. |
 | Sisa limit | `max(0, limit − utang kartu)`. |
-| Likuiditas bersih | Saldo aset − utang kartu. Dipakai di Dompet, ketahanan dana, dan tren saldo Laporan. |
+| Likuiditas bersih | Saldo aset − utang kartu. Tampil sebagai "Saldo bersih" di Dompet; juga dipakai untuk ketahanan dana dan tren saldo Laporan. |
 | Sisa anggaran | `Σ max(allocated − spent, 0)` untuk anggaran periode aktif. |
-| Arus kas bebas | Saldo aset − tagihan kartu − tabungan − sisa anggaran. Hasil negatif tetap ditampilkan sebagai defisit. Angka ini sama di Beranda, Anggaran, Laporan, Periode, dan Rencana. |
+| Arus kas bebas | Saldo aset − tagihan kartu − tabungan − sisa anggaran. Hasil negatif tetap ditampilkan sebagai defisit. Angka ini sama di Beranda, Anggaran, Periode, dan Rencana. |
 
 Arus kas bebas sengaja memakai **tagihan** kartu, bukan utang kartu: angsuran bulan-bulan
 berikutnya baru mengurangi arus kas bebas pada periode jatuh temponya.
@@ -119,7 +119,7 @@ tagihan. Transfer antar kartu kredit tetap ditolak.
     tidak negatif.
   - `convert_expense_to_receivable` bila pengeluaran di periode tertutup ternyata talangan.
     Seluruh nominalnya pindah dari pengeluaran ke piutang; dompet dan tanggalnya tetap, dan
-    catatan penutupan periodenya ikut dikoreksi. Sebaliknya (piutang jadi pengeluaran) tidak bisa.
+    catatan penutupan periodenya ikut dikoreksi. Sebaliknya lewat menghapus piutangnya.
 - Piutang mempertahankan baris dan pembayarannya saat transaksi asalnya diedit; nominalnya
   tidak boleh turun di bawah yang sudah dibayar. Piutang yang sudah dihapus tidak aktif lagi.
 - Bila transaksi dari dompet arsip berubah nominal atau dompetnya, selisihnya dipindahkan ke
@@ -199,12 +199,17 @@ dan terakhir periode sama-sama dihitung (`periodProgress`).
 ### Proyeksi akhir periode
 
 `forecastBudgetRealization` memperkirakan **total realisasi anggaran manual** per
-kategori. Di UI ia tampil saat filter Laporan **Periode aktif** dipilih dan periode
+kategori. Di UI ia tampil saat filter Laporan **Periode ini** dipilih dan periode
 tersebut belum selesai. Untuk kategori yang
 punya riwayat, dipakai hingga **tiga periode tertutup sebelumnya** dengan nama anggaran
 yang sama. Algoritme mengambil nilai tengah total historis dan porsi yang biasanya
 muncul setelah posisi hari yang sebanding. Riwayat transaksi yang tidak cukup lengkap
 memakai pembagian waktu netral; durasi periode yang sangat berbeda dinormalkan.
+
+Setoran tabungan dicatat sebagai transfer tetapi tetap dihitung sebagai pemakaian
+anggarannya. Kategori yang biasanya dibayar pada **satu hari saja** per periode (kiriman
+keluarga, setoran, tagihan) diperkirakan sebesar nilai terbesar antara realisasi dan total
+biasanya, sehingga pembayaran yang lebih awal tidak dihitung dua kali.
 
 Biaya yang sudah dibayar di awal tidak dikalikan terus sampai akhir periode. Tagihan
 yang biasanya dibayar di awal tetapi belum muncul pada periode ini tetap diantisipasi.
@@ -225,6 +230,12 @@ realisasi yang sudah terjadi. Ini estimasi, bukan transaksi atau komitmen baru.
   Piutang dari transaksi periode berjalan diedit lewat transaksinya. Piutang manual diedit
   langsung (`update_receivable`); selisih nominalnya diposting sebagai penyesuaian. Piutang
   dari periode tertutup atau split bill hanya bisa diubah nama dan sumbernya.
+- **Menghapus piutang** (`delete_receivable`) tidak menghapus transaksinya, karena uangnya
+  memang sudah keluar. Sisa yang belum dibayar pindah dari piutang ke pengeluaran di jurnal
+  yang sama, termasuk di periode tertutup; nominal, dompet, dan tanggalnya tetap. Kategorinya
+  jadi Giving › Social dan form transaksinya langsung dibuka supaya bisa diganti. Belanja yang
+  hanya sebagian ditalangi mempertahankan kategorinya, dan yang sudah dibayar tetap tercatat
+  lunas. Piutang manual tidak punya transaksi asal, jadi hanya dihapuskan (`write_off_receivable`).
 - **Split bill:** nota berisi item dan pajak/servis; bagian tiap orang mencakup porsi
   harga item dan pajaknya. Penyelesaian dihitung di server; transfer yang menuju pemilik
   dapat membentuk piutang. Finalisasi dirancang idempoten.
@@ -260,11 +271,24 @@ memerlukan `endDate`. Notifikasi dan status baca disimpan per user/workspace; me
 panel lonceng tidak otomatis menandai semuanya dibaca. Job database harian menyiapkan
 notifikasi tagihan, masa akhir langganan, pengingat, dan anggaran yang melampaui pagu;
 client membaca hasilnya dan memperbarui status baca secara terpisah.
+Setiap kejadian hanya diberitahukan **sekali**: anggaran sekali per periode, tagihan dan
+masa akhir langganan sekali per tanggal, dan pengingat sekali per tanggal jatuh tempo.
 
 ## Laporan dan Pola
 
-Ringkasan Laporan menyediakan rentang harian, periode aktif, tiga bulan, dan enam
-bulan. Perbandingan dengan rentang sebelumnya memakai **jumlah hari yang sama**.
+Ringkasan Laporan menyediakan rentang tujuh hari, periode ini, tiga bulan, dan enam
+bulan. Pembandingnya ditentukan `comparisonSpan`: periode ini dibandingkan dengan **jumlah
+hari yang sama sejak awal periode sebelumnya**, rentang bulanan digeser sejumlah bulan yang
+sama, dan rentang harian memakai hari-hari tepat sebelumnya. Persentase tidak ditampilkan
+bila catatan belum ada sejak awal rentang pembanding.
+
+Hitungan harian tidak dimulai sebelum transaksi pertama tercatat (`firstRecordedDay`);
+hari tanpa data bukan hari tanpa belanja. Ketahanan dana memakai rata-rata pengeluaran riil
+30 hari terakhir. Pola hari menampilkan **rata-rata per hari**, dan tidak menghitung
+tagihan, pemberian, piutang, serta pembelian besar yang jarang terjadi
+(`splitLargePurchases`: di atas kuartil atas + 3 × jarak antarkuartil, minimal delapan
+transaksi).
+
 Tren saldo direkonstruksi mundur dari likuiditas bersih saat ini memakai delta transaksi.
 Pembelian cicilan langsung mengurangi likuiditas bersih sebesar seluruh angsuran yang
 tersisa, sesuai utang kartu. Penyesuaian saldo dompet debit memengaruhi tren; penyesuaian

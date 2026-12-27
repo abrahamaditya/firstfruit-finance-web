@@ -201,24 +201,23 @@ export default function BudgetScreen() {
         {budgets.map(b => (
           <div className={`bline${isArchive ? ' readonly' : ''}`} key={b.id} onClick={isArchive ? undefined : () => ui.openItem(b.category, 'budget', b.id)}>
             <div className="brow">
-              <span className="nm">{b.category}{b.over && <span className="tag-over">{t('budget.deficit')}</span>}</span>
-              <span className="amt" aria-label={`${money.fmt(b.spent)} dari ${money.fmt(b.allocated)}`}>
-                <span>{money.fmt(b.spent)}</span>
-                <span>/ {money.fmt(b.allocated)}</span>
+              <span className="nm">{b.category}</span>
+              <span className={`left${b.over ? ' over' : ''}`}>
+                {t(b.over ? 'reports.budgetOver' : 'reports.budgetLeft', { amount: money.fmt(Math.abs(b.remaining)) })}
               </span>
             </div>
             <div className={`bar${b.over ? ' over' : b.spent === b.allocated ? ' complete' : ''}`}>
               <i style={{ width: Math.min(100, b.velocity * 100).toFixed(0) + '%' }} />
             </div>
             <div className="budget-foot">
-              <span>{Math.round(b.velocity * 100)}% {t('budget.usedPct')}</span>
+              <span>{t('budget.spentOf', { spent: money.fmt(b.spent), allocated: money.fmt(b.allocated) })}</span>
               {/* Jatah harian per kategori — angka yang paling sering dipakai sehari-hari. */}
-              {!isArchive && <span>{b.remaining > 0 ? `≈ ${money.fmt(Math.round(b.remaining / daysLeft))}/${t('budget.dayShort')}` : t('budget.noneLeft')}</span>}
-              <span>{b.remaining >= 0 ? `${money.fmt(b.remaining)} ${t('budget.leftSuffix')}` : `${money.fmt(b.remaining)} ${t('budget.deficit')}`}</span>
+              {!isArchive && b.remaining > 0 && <span>{money.fmtCompact(Math.round(b.remaining / daysLeft))}/{t('budget.dayShort')}</span>}
             </div>
             {(() => {
               const linkedTransactions = transactionsByBudget.get(b.id) ?? [];
               const expanded = expandedBudgetId === b.id;
+              if (linkedTransactions.length === 0) return null;
               return (
                 <>
                   <button
@@ -235,9 +234,7 @@ export default function BudgetScreen() {
                   </button>
                   {expanded && (
                     <div className="budget-transactions" onClick={(event) => event.stopPropagation()}>
-                      {linkedTransactions.length === 0 ? (
-                        <span className="budget-transactions-empty">{t('budget.noTransactions')}</span>
-                      ) : linkedTransactions.map((transaction) => {
+                      {linkedTransactions.map((transaction) => {
                         const title = transaction.merchant || transaction.note || transaction.labels.at(-1) || t('budget.transaction');
                         const date = new Date(transaction.date).toLocaleDateString(locale, {
                           day: 'numeric', month: 'short', year: 'numeric',

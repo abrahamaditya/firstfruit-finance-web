@@ -2577,6 +2577,7 @@ export type Database = {
         Args: { p_secret: string }
         Returns: boolean
       }
+      delete_receivable: { Args: { p_payload: Json }; Returns: string }
       write_off_receivable: { Args: { p_payload: Json }; Returns: string }
     }
     Enums: {

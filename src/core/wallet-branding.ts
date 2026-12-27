@@ -23,6 +23,23 @@ export function walletNetworkLogo(wallet: Pick<Wallet, 'cardNetwork'>): string |
   if (wallet.cardNetwork === 'gpn') return '/brand/gpn-logo-transparent.png';
 }
 
+/** Nama dompet dari yang terpendek, mis. "Kredit", "Kredit BCA", lalu nama lengkapnya. */
+const walletNameChoices = (wallet: BrandableWallet) => {
+  if (wallet.medium === 'cash') return ['Tunai', wallet.name];
+  const brand = (wallet.bank || wallet.name).trim().replace(/^Bank\s+/i, '');
+  if (wallet.medium === 'credit') return ['Kredit', `Kredit ${brand}`, wallet.name];
+  return [brand.replace(/\s+(by\s+)?BCA$/i, ''), wallet.name];
+};
+
+/** Nama terpendek yang masih membedakan tiap dompet, untuk baris daftar yang sempit. */
+export const walletShortNames = <T extends BrandableWallet & Pick<Wallet, 'id'>>(wallets: T[]) =>
+  new Map(wallets.map((wallet) => [
+    wallet.id,
+    walletNameChoices(wallet).find((name) =>
+      wallets.every((other) => other.id === wallet.id || !walletNameChoices(other).includes(name)),
+    ) ?? wallet.name,
+  ]));
+
 /** Inisial fallback juga berasal dari produk, bukan nama custom. */
 export const walletProductInitial = (wallet: BrandableWallet) => {
   const identity = (wallet.bank || wallet.name).trim();

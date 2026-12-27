@@ -105,7 +105,7 @@ export default function InstallmentsScreen() {
                   <div><span>{t(transaction.installmentItemTotal == null ? 'installments.totalEstimated' : 'installments.total')}</span><strong>{money.fmt(total)}</strong></div>
                   <div><span>{t(transaction.installmentItemTotal == null ? 'installments.remainingEstimated' : 'installments.remaining')}</span><strong>{money.fmt(remaining)}</strong></div>
                 </div>
-                {transaction.installmentItemTotal != null ? (
+                {transaction.installmentItemTotal != null ? (transaction.installmentInterestTotal ?? 0) > 0 && (
                   <div className="installment-pricing-details">
                     <span>{t('installments.itemTotal')} <b>{money.fmt(transaction.installmentItemTotal)}</b></span>
                     <span>{t('installments.interestTotal')} <b>{money.fmt(transaction.installmentInterestTotal ?? 0)}</b></span>
@@ -127,11 +127,9 @@ export default function InstallmentsScreen() {
                 <div className="installment-foot">
                   <span>{t('installments.progress', { paid, tenor })}</span>
                   {next && <span>
-                    {t('installments.next', { amount: money.fmt(next.amount) })} ·{' '}
-                    {t('installments.due', {
-                      date: new Date(`${next.dueDate}T12:00:00`).toLocaleDateString(locale, {
-                        day: 'numeric', month: 'short', year: 'numeric',
-                      }),
+                    {t('installments.next')}{' '}
+                    {new Date(`${next.dueDate}T12:00:00`).toLocaleDateString(locale, {
+                      day: 'numeric', month: 'short', year: 'numeric',
                     })}
                   </span>}
                 </div>

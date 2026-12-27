@@ -25,6 +25,7 @@ import { periodProgress, transactionInPeriod } from '../core/domain/calculations
 import { installmentPaidAmount, installmentPaidTotal, installmentQuote } from '../core/domain/installment-pricing';
 import { creditCardPeriod, creditCardPosition } from '../core/domain/credit-card';
 import { hasInstallmentPayments } from '../core/domain/transaction-edit';
+import { notificationText } from '../core/domain/notification-text';
 import { withLinkedOption } from '../core/form-options';
 import { BudgetPeriod, CardNetwork, Receivable as ReceivableRecord, Transaction, Wallet, WalletKind, WalletMedium } from '../core/domain/types';
 import {
@@ -44,6 +45,7 @@ import {
   categoryPath,
   midCategories,
   topCategories,
+  categoryTone,
 } from '../core/domain/categories';
 import { translate } from '../core/i18n';
 import {
@@ -97,6 +99,7 @@ import CalendarScreen from '../features/CalendarScreen';
 import PeriodScreen from '../features/PeriodScreen';
 import ProfileScreen from '../features/ProfileScreen';
 import { invalidateCollections, usePeriods } from '../application/hooks';
+import { DataGate, Skeleton } from './ui/Loading';
 
 export type Tab =
   | 'home'
@@ -135,6 +138,8 @@ interface CreateDescriptor {
   duplicate?: boolean;
   sourceSavingId?: string;
   sourceWalletId?: string;
+  /** Dibuka sesudah piutangnya dihapus: kategori transaksinya baru saja berubah. */
+  releasedReceivable?: boolean;
 }
 
 export type { Preferences } from '../core/preferences';
@@ -266,22 +271,22 @@ interface FormSectionDefinition {
 }
 
 const TRANSACTION_FORM_SECTIONS: FormSectionDefinition[] = [
-  { title: 'Informasi transaksi', keys: ['txType', 'date', 'amount'] },
-  { title: 'Sumber dana', keys: ['walletId', 'toWalletId', 'savingId'] },
-  { title: 'Pembayaran kartu', keys: ['creditPaymentSummary', 'paymentTag', 'creditPaymentInstallments'] },
-  { title: 'Tarik tunai kartu kredit', keys: ['cashAdvanceTag', 'cashAdvanceFee'] },
-  { title: 'Cicilan kartu kredit', keys: [
+  { title: 'Transaksi', keys: ['txType', 'date', 'amount'] },
+  { title: 'Dompet', keys: ['walletId', 'toWalletId', 'savingId'] },
+  { title: 'Pembayaran Kartu', keys: ['creditPaymentSummary', 'creditPaymentInstallments'] },
+  { title: 'Tarik Tunai', keys: ['cashAdvanceFee'] },
+  { title: 'Cicilan', keys: [
     'isInstallment', 'installmentTenor', 'installmentPricingMode', 'installmentItemTotal',
     'installmentInterestTotal', 'installmentItemComputed', 'installmentTotalComputed',
     'installmentMonthlyComputed', 'installmentPaidMonths', 'installmentRemainingMonths',
   ] },
   {
-    title: 'Klasifikasi',
+    title: 'Kategori',
     keys: ['pillar', 'debtor', 'subCategory', 'categoryDetail', 'incomePillar', 'incomeCategory', 'receivableId'],
   },
-  { title: 'Pemanfaatan', keys: ['benefitScope'] },
+  { title: 'Dipakai untuk Siapa', keys: ['benefitScope'] },
   { title: 'Anggaran', keys: ['includeBudget', 'budgetId'] },
-  { title: 'Keterangan', keys: ['note'] },
+  { title: 'Catatan', keys: ['note'] },
 ];
 
 /** Urutan section sekaligus menentukan urutan field yang terlihat di form. */
@@ -289,47 +294,50 @@ const FORM_SECTIONS: Record<CreateType, FormSectionDefinition[]> = {
   transaksi: TRANSACTION_FORM_SECTIONS,
   transfer: TRANSACTION_FORM_SECTIONS,
   wallet: [
-    { title: 'Identitas dompet', keys: ['medium', 'bank', 'pasporVariant'] },
-    { title: 'Nilai keuangan', keys: ['balance', 'creditLimit', 'creditOutstanding', 'creditAvailable'] },
-    { title: 'Detail rekening', keys: ['cardNetwork', 'last4', 'phone'] },
+    { title: 'Dompet', keys: ['medium', 'bank', 'pasporVariant'] },
+    { title: 'Saldo', keys: ['balance', 'creditLimit', 'creditOutstanding', 'creditAvailable'] },
+    { title: 'Kartu', keys: ['cardNetwork', 'last4', 'phone'] },
   ],
   subscription: [
-    { title: 'Informasi langganan', keys: ['name', 'amount', 'cycle'] },
-    { title: 'Jadwal tagihan', keys: ['nextBillingDate', 'noEndDate', 'endDate', 'reminderDaysBefore'] },
+    { title: 'Langganan', keys: ['name', 'amount', 'cycle'] },
+    { title: 'Jadwal', keys: ['nextBillingDate', 'noEndDate', 'endDate', 'reminderDaysBefore'] },
   ],
   planning: [
-    { title: 'Informasi rencana', keys: ['title', 'status'] },
-    { title: 'Target & progres', keys: ['target', 'saved', 'targetDate'] },
+    { title: 'Rencana', keys: ['title', 'status'] },
+    { title: 'Target', keys: ['target', 'saved', 'targetDate'] },
   ],
   piutang: [
-    { title: 'Pihak peminjam', keys: ['person', 'source'] },
-    { title: 'Nilai & waktu', keys: ['amount', 'lockedAmount', 'date'] },
+    { title: 'Yang Berutang', keys: ['person', 'source'] },
+    { title: 'Nominal dan Tanggal', keys: ['amount', 'lockedAmount', 'date'] },
   ],
   budget: [
-    { title: 'Informasi anggaran', keys: ['name'] },
-    { title: 'Nilai anggaran', keys: ['allocated'] },
+    { title: 'Anggaran', keys: ['name'] },
+    { title: 'Batas', keys: ['allocated'] },
   ],
   periode: [
-    { title: 'Identitas periode', keys: ['alias'] },
-    { title: 'Rentang periode', keys: ['start', 'end'] },
-    { title: 'Aktivasi periode', keys: ['activationMode', 'currentPeriodSummary', 'transitionConfirmed'] },
+    { title: 'Periode', keys: ['alias'] },
+    { title: 'Tanggal', keys: ['start', 'end'] },
+    { title: 'Mulai Periode', keys: ['activationMode', 'currentPeriodSummary', 'transitionConfirmed'] },
   ],
   orang: [
-    { title: 'Identitas peserta', keys: ['name'] },
+    { title: 'Peserta', keys: ['name'] },
     { title: 'Pembagian', keys: ['share'] },
   ],
   tabungan: [
-    { title: 'Tujuan tabungan', keys: ['emoji', 'name', 'ownership'] },
-    { title: 'Penyimpanan', keys: ['walletId'] },
-    { title: 'Target tabungan', keys: ['target', 'targetDate'] },
+    { title: 'Tabungan', keys: ['emoji', 'name', 'ownership'] },
+    { title: 'Dompet', keys: ['walletId'] },
+    { title: 'Target', keys: ['target', 'targetDate'] },
   ],
-  sisihkan: [{ title: 'Dana yang disisihkan', keys: ['amount'] }],
-  ambil: [{ title: 'Dana yang ditarik', keys: ['amount'] }],
+  sisihkan: [{ title: 'Sisihkan', keys: ['amount'] }],
+  ambil: [{ title: 'Tarik', keys: ['amount'] }],
   reminder: [
-    { title: 'Informasi pengingat', keys: ['title', 'date'] },
-    { title: 'Detail tambahan', keys: ['amount', 'note'] },
+    { title: 'Pengingat', keys: ['title', 'date'] },
+    { title: 'Tambahan', keys: ['amount', 'note'] },
   ],
 };
+
+// Judul section lain hanya mengulang label isiannya, jadi cukup dibacakan pembaca layar.
+const HEADED_SECTIONS = new Set(['Pembayaran Kartu', 'Tarik Tunai', 'Cicilan', 'Kategori', 'Mulai Periode']);
 
 const groupFormFields = (type: CreateType, fields: FieldDefinition[]) => {
   const used = new Set<string>();
@@ -341,7 +349,7 @@ const groupFormFields = (type: CreateType, fields: FieldDefinition[]) => {
     return { title: section.title, fields: sectionFields };
   }).filter((section) => section.fields.length > 0);
   const remaining = fields.filter((field) => !used.has(field.key));
-  if (remaining.length > 0) sections.push({ title: 'Detail lainnya', fields: remaining });
+  if (remaining.length > 0) sections.push({ title: 'Lainnya', fields: remaining });
   return sections;
 };
 
@@ -477,11 +485,11 @@ interface NotifEntry {
   icon: React.ReactNode;
 }
 const EXPENSE_PILLAR_OPTIONS: CategoryOption[] = [
-  { value: 'Needs', label: 'Needs — Kebutuhan Pokok' },
-  { value: 'Wants', label: 'Wants — Keinginan & Gaya Hidup' },
-  { value: 'Giving', label: 'Giving — Persembahan & Taburan' },
-  { value: 'Savings', label: 'Savings — Tabungan & Investasi' },
-  { value: 'Receivables', label: 'Receivables — Talangan yang Harus Kembali' },
+  { value: 'Needs', label: 'Needs (kebutuhan)' },
+  { value: 'Wants', label: 'Wants (keinginan)' },
+  { value: 'Giving', label: 'Giving (pemberian)' },
+  { value: 'Savings', label: 'Savings (tabungan)' },
+  { value: 'Receivables', label: 'Receivables (piutang)' },
 ];
 
 const givingCategoryIsComplete = (form: Record<string, string>) =>
@@ -650,6 +658,8 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
     name: '',
     type: 'wallet',
   });
+  const [confirmingRemoval, setConfirmingRemoval] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const itemPeriod = item.type === 'periode'
     ? periods.find((period) => period.id === item.id)
     : undefined;
@@ -659,6 +669,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
     Boolean(activePeriod) && transactionInPeriod(transaction, activePeriod!);
   const [create, setCreate] = useState<CreateDescriptor>({ type: 'wallet', isEdit: false });
   const [form, setForm] = useState<Record<string, string>>({});
+  const [formLoad, setFormLoad] = useState<'loading' | 'ready' | 'error'>('ready');
   const [creditPaymentInstallments, setCreditPaymentInstallments] = useState<Record<string, number>>({});
   const [originalCreditPaymentInstallments, setOriginalCreditPaymentInstallments] = useState<Record<string, number>>({});
   const selectedCreditCardRef = useRef('');
@@ -1022,13 +1033,14 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
   }, [clearCurrentFormDraft, isArchivePeriod, sheet, viewPeriod?.status]);
 
   const openCreate = useCallback(
-    (type: CreateType, isEdit = false, name?: string, id?: string) => {
+    (type: CreateType, isEdit = false, name?: string, id?: string, releasedReceivable = false) => {
       if (isArchivePeriod && ['transaksi', 'transfer', 'budget'].includes(type)) {
         notify(`${viewPeriod?.alias ?? 'Periode arsip'} hanya dapat dilihat`);
         return;
       }
       const showForm = (nextType: CreateType) => {
         setFormDraftReady(false);
+        setFormLoad(nextType === type && id ? 'loading' : 'ready');
         setShowTransactionDetails(isEdit && (nextType === 'transaksi' || nextType === 'transfer'));
         if (nextType === 'periode' && !isEdit) {
           setPeriodCopyBudgetIds(periodBudgetTemplates.map((budget) => budget.id));
@@ -1039,53 +1051,42 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           name: nextType === type ? name : undefined,
           id: nextType === type ? id : undefined,
           duplicate: nextType === type && !isEdit && Boolean(id),
+          releasedReceivable,
         });
         setSheet('create');
       };
 
-      if (!isEdit && (type === 'transaksi' || type === 'transfer')) {
-        void repos.wallets.list()
-          .then((wallets) => {
-            if (wallets.length === 0) {
-              notify('Buat dompet terlebih dahulu sebelum mencatat transaksi');
-              showForm('wallet');
-              return;
-            }
-            showForm(type);
-          })
-          .catch((caught) => {
-            notify(caught instanceof Error ? caught.message : 'Gagal memeriksa dompet');
-          });
+      if (
+        !isEdit && (type === 'transaksi' || type === 'transfer')
+        && walletsLoaded && activeWalletOptions.length === 0
+      ) {
+        notify('Buat dompet dulu sebelum mencatat transaksi');
+        showForm('wallet');
         return;
       }
-
       showForm(type);
     },
-    [isArchivePeriod, notify, periodBudgetTemplates, repos, viewPeriod?.alias],
+    [activeWalletOptions, isArchivePeriod, notify, periodBudgetTemplates, viewPeriod?.alias, walletsLoaded],
   );
 
   const openSavingTransfer = useCallback((savingId: string, savingName: string) => {
-    void repos.savings.get(savingId)
-      .then((saving) => {
-        if (!saving || saving.archived) {
-          notify('Tabungan tidak tersedia');
-          return;
-        }
-        setFormDraftReady(false);
-        setShowTransactionDetails(false);
-        setCreate({
-          type: 'transfer',
-          isEdit: false,
-          name: savingName,
-          sourceSavingId: saving.id,
-          sourceWalletId: saving.walletId,
-        });
-        setSheet('create');
-      })
-      .catch((caught) => {
-        notify(caught instanceof Error ? caught.message : 'Gagal membuka transfer tabungan');
-      });
-  }, [notify, repos]);
+    const saving = savingOptions.find((entry) => entry.value === savingId);
+    if (!saving) {
+      notify('Tabungan tidak tersedia');
+      return;
+    }
+    setFormDraftReady(false);
+    setFormLoad('ready');
+    setShowTransactionDetails(false);
+    setCreate({
+      type: 'transfer',
+      isEdit: false,
+      name: savingName,
+      sourceSavingId: saving.value,
+      sourceWalletId: saving.walletId,
+    });
+    setSheet('create');
+  }, [notify, savingOptions]);
 
   // Memilih periode selalu berujung di layar laporannya — itu satu-satunya alasan
   // daftar periode dibuka, jadi tidak ada langkah "pilih lalu tekan lihat".
@@ -1104,6 +1105,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
     openPeriods: () => setSheet('period'),
     openItem: (name, type, id) => {
       setItem({ name, type, id });
+      setConfirmingRemoval(false);
       setSheet('item');
     },
     openCreate,
@@ -1136,7 +1138,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
         || authData.user.user_metadata.full_name !== displayName
         || authData.user.user_metadata.name !== displayName
       ) {
-        throw new Error('Metadata nama Supabase Auth tidak berhasil diperbarui.');
+        throw new Error('Nama gagal diperbarui. Coba lagi.');
       }
 
       const { data: profileData, error: profileError } = await supabase
@@ -1147,7 +1149,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
         .maybeSingle();
       if (profileError) throw profileError;
       if (profileData?.display_name !== displayName) {
-        throw new Error('Profil tidak ditemukan atau tidak dapat diperbarui.');
+        throw new Error('Profil gagal diperbarui. Coba lagi.');
       }
 
       setPrefs((current) => ({
@@ -1237,12 +1239,12 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           .map(({ value, label }) => ({ value, label }));
       // Satu definisi dipakai dua kali: 'transaksi' dan alias 'transfer'.
       const transaksiConfig: FormConfig = {
-        title: 'transaksi',
-        description: 'Isi dari atas ke bawah; kolom tambahan muncul sesuai pilihan.',
+        title: 'Transaksi',
+        description: '',
         fields: [
           {
             key: 'txType',
-            label: 'Jenis transaksi',
+            label: 'Jenis Transaksi',
             type: 'segmented',
             options: [
               { value: 'expense', label: '↑ Pengeluaran' },
@@ -1250,75 +1252,59 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
               { value: 'transfer', label: '⇄ Transfer' },
             ],
           },
-          { key: 'date', label: 'Hari/Tanggal', type: 'date' },
+          { key: 'date', label: 'Tanggal', type: 'date' },
           {
-            key: 'amount', label: 'Jumlah nominal', type: 'number',
+            key: 'amount', label: 'Nominal', type: 'number',
             labelOf: (f) => usesCreditCard(f) && f.isInstallment === 'yes'
-              ? 'Tagihan cicilan per bulan' : 'Jumlah nominal',
+              ? 'Cicilan per Bulan' : 'Nominal',
             showIf: (f) => !(usesCreditCard(f) && f.isInstallment === 'yes' && f.installmentPricingMode === 'item_total'),
           },
           {
             key: 'walletId',
-            label: 'Dompet / sumber dana',
-            labelOf: (f) => isIncome(f) ? 'Dompet penerima' : isTransfer(f) ? 'Dompet asal' : 'Dompet / sumber dana',
+            label: 'Dompet',
+            labelOf: (f) => isIncome(f) ? 'Dompet Penerima' : isTransfer(f) ? 'Dompet Asal' : 'Dompet',
             type: 'select',
             options: wallets,
           },
           {
             key: 'toWalletId',
-            label: 'Dompet tujuan',
+            label: 'Dompet Tujuan',
             type: 'select',
             // Tarik tunai hanya ke dompet debit; kartu ke kartu tidak didukung.
             optionsOf: (f) => isCashAdvance(f) ? debitWallets : wallets,
             showIf: isTransfer,
           },
           {
-            key: 'cashAdvanceTag',
-            label: 'Tag transaksi',
-            type: 'computed',
-            computedValue: () => CASH_ADVANCE_TAG,
-            hint: 'Saldo dompet tujuan dan utang kartu sama-sama bertambah. Tidak dihitung ke anggaran.',
-            showIf: isCashAdvance,
-          },
-          {
             key: 'cashAdvanceFee',
-            label: 'Biaya tarik tunai',
+            label: 'Biaya Tarik Tunai',
             type: 'number',
-            placeholder: '0 jika tanpa biaya',
+            placeholder: '0 kalau gratis',
             optional: true,
-            hint: 'Dicatat sebagai pengeluaran terpisah dari kartu ini (Debt & Bills). Bunga harian dicatat saat muncul di tagihan.',
+            hint: 'Dicatat sebagai pengeluaran kartu. Nominal di atas menambah utang kartu.',
             showIf: (f) => isCashAdvance(f) && !create.isEdit,
           },
           {
             key: 'creditPaymentSummary',
-            label: 'Pelunasan tagihan sebelumnya',
+            label: 'Tagihan Periode Lalu',
             type: 'creditPaymentSummary',
             showIf: isCreditPayment,
           },
           {
-            key: 'paymentTag',
-            label: 'Tag transaksi',
-            type: 'computed',
-            computedValue: () => CREDIT_CARD_PAYMENT_TAG,
-            hint: 'Otomatis untuk pembayaran kartu kredit.',
-            showIf: isCreditPayment,
-          },
-          {
             key: 'creditPaymentInstallments',
-            label: 'Alokasikan pembayaran ke cicilan',
+            label: 'Cicilan yang Ikut Dibayar',
             type: 'installmentAllocation',
-            hint: 'Centang cicilan yang ikut dibayar. Sisa pembayaran tetap mengurangi tagihan kartu.',
+            hint: 'Sisa pembayaran mengurangi tagihan kartu.',
             showIf: isCreditPayment,
           },
           {
             key: 'savingId',
-            label: 'Masukkan ke tabungan',
+            label: 'Masukkan ke Tabungan',
             type: 'select',
             optional: true,
             optionsOf: (f) => [
               ...(f.walletId === f.toWalletId
                 ? []
-                : [{ value: 'none', label: 'Tidak dimasukkan ke tabungan' }]),
+                : [{ value: 'none', label: 'Tidak' }]),
               ...(savingsFor(f.toWalletId).length > 0
                 ? savingsFor(f.toWalletId)
                 : [{ value: '', label: 'Belum ada tabungan di dompet ini' }]),
@@ -1330,7 +1316,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           },
           {
             key: 'isInstallment',
-            label: 'Apakah transaksi ini cicilan?',
+            label: 'Dicicil?',
             type: 'segmented',
             options: [
               { value: 'no', label: 'Tidak' },
@@ -1340,7 +1326,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           },
           {
             key: 'installmentTenor',
-            label: 'Tenor cicilan (bulan)',
+            label: 'Berapa Bulan',
             type: 'number',
             placeholder: 'Contoh: 12',
             requiredIf: (f) => usesCreditCard(f) && f.isInstallment === 'yes',
@@ -1348,95 +1334,94 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           },
           {
             key: 'installmentPricingMode',
-            label: 'Angka yang sudah diketahui',
+            label: 'Yang Kamu Tahu',
             type: 'segmented',
             options: [
               { value: 'monthly', label: 'Cicilan/bulan' },
-              { value: 'item_total', label: 'Harga barang' },
+              { value: 'item_total', label: 'Harga Barang' },
             ],
-            hint: 'Isi salah satu, sisanya dihitung. Bunga = total selama tenor.',
+            hint: 'Angka lainnya dihitung otomatis.',
             showIf: (f) => usesCreditCard(f) && f.isInstallment === 'yes',
           },
           {
             key: 'installmentItemTotal',
-            label: 'Total harga barang sebelum bunga',
+            label: 'Harga Barang',
             type: 'number',
             placeholder: '0',
             showIf: (f) => usesCreditCard(f) && f.isInstallment === 'yes' && f.installmentPricingMode === 'item_total',
           },
           {
             key: 'installmentInterestTotal',
-            label: 'Total bunga selama tenor',
+            label: 'Total Bunga',
             type: 'number',
-            placeholder: '0 jika tanpa bunga',
+            placeholder: '0 kalau tanpa bunga',
             optional: true,
             showIf: (f) => usesCreditCard(f) && f.isInstallment === 'yes',
           },
           {
             key: 'installmentItemComputed',
-            label: 'Perkiraan harga barang sebelum bunga',
+            label: 'Harga Barang',
             type: 'computed',
             computedValue: (f) => {
               const quote = quoteForInstallmentForm(f);
-              return quote ? formatIDR(quote.itemTotal) : 'Isi cicilan, tenor, dan bunga yang valid';
+              return quote ? formatIDR(quote.itemTotal) : 'Isi cicilan dan jumlah bulan dulu';
             },
-            hint: 'Cicilan/bulan × tenor − total bunga.',
             showIf: (f) => usesCreditCard(f) && f.isInstallment === 'yes' && f.installmentPricingMode !== 'item_total',
           },
           {
             key: 'installmentTotalComputed',
-            label: 'Total yang harus dibayar',
+            label: 'Total yang Harus Dibayar',
             type: 'computed',
             computedValue: (f) => {
               const quote = quoteForInstallmentForm(f);
-              return quote ? formatIDR(quote.totalPayable) : 'Isi rincian cicilan terlebih dahulu';
+              return quote ? formatIDR(quote.totalPayable) : 'Isi rincian cicilan dulu';
             },
-            hint: 'Harga barang + total bunga. Seluruhnya memakai limit kartu.',
+            hint: 'Seluruhnya memakai limit kartu.',
             showIf: (f) => usesCreditCard(f) && f.isInstallment === 'yes',
           },
           {
             key: 'installmentMonthlyComputed',
-            label: 'Tagihan cicilan per bulan',
+            label: 'Cicilan per Bulan',
             type: 'computed',
             computedValue: (f) => {
               const quote = quoteForInstallmentForm(f);
-              return quote ? formatIDR(quote.monthlyAmount) : 'Isi harga barang, bunga, dan tenor';
+              return quote ? formatIDR(quote.monthlyAmount) : 'Isi harga dan jumlah bulan dulu';
             },
-            hint: 'Dibulatkan ke bawah; sisa pembulatan Rp1 masuk ke angsuran terakhir.',
+            hint: 'Sisa pembulatan masuk ke cicilan terakhir.',
             showIf: (f) => usesCreditCard(f) && f.isInstallment === 'yes' && f.installmentPricingMode === 'item_total',
           },
           {
             key: 'installmentPaidMonths',
-            label: 'Angsuran yang sudah lunas',
+            label: 'Sudah Dibayar Berapa Kali',
             type: 'number',
             optional: true,
             placeholder: '0',
-            hint: 'Untuk cicilan yang sudah berjalan. Angsuran berikutnya jatuh tempo pada tanggal transaksi ini.',
+            hint: 'Untuk cicilan yang sudah berjalan. Berikutnya jatuh tempo di tanggal transaksi ini.',
             showIf: (f) => usesCreditCard(f) && f.isInstallment === 'yes',
           },
           {
             key: 'installmentRemainingMonths',
-            label: 'Sisa cicilan',
+            label: 'Sisa Cicilan',
             type: 'computed',
             computedValue: (f) => {
               const tenor = toNumber(f.installmentTenor);
               return tenor > 0
-                ? `${Math.max(0, tenor - toNumber(f.installmentPaidMonths))} kali cicilan tersisa`
-                : 'Isi tenor cicilan terlebih dahulu';
+                ? `${Math.max(0, tenor - toNumber(f.installmentPaidMonths))} kali lagi`
+                : 'Isi jumlah bulan dulu';
             },
-            hint: 'Angsuran berikutnya masuk tagihan kartu tiap bulan. Bayar lewat transfer ke kartu, lalu alokasikan ke cicilan ini.',
+            hint: 'Masuk tagihan kartu tiap bulan.',
             showIf: (f) => usesCreditCard(f) && f.isInstallment === 'yes',
           },
           {
             key: 'pillar',
-            label: 'Kategori 1 (Pilar utama)',
+            label: 'Kelompok',
             type: 'select',
             options: EXPENSE_PILLAR_OPTIONS,
             showIf: isExpense,
           },
           {
             key: 'debtor',
-            label: 'Nama pihak yang berutang',
+            label: 'Siapa yang Berutang',
             placeholder: 'Pilih atau ketik nama',
             requiredIf: (f) => isExpense(f) && f.pillar === 'Receivables',
             showIf: (f) => isExpense(f) && f.pillar === 'Receivables',
@@ -1444,8 +1429,8 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           },
           {
             key: 'subCategory',
-            label: 'Kategori 2 (Sub-kategori)',
-            labelOf: (f) => f.pillar === 'Giving' ? 'Jenis Giving' : 'Kategori 2 (Sub-kategori)',
+            label: 'Kategori',
+            labelOf: (f) => f.pillar === 'Giving' ? 'Jenis Giving' : 'Kategori',
             type: 'select',
             optionsOf: (f) => Object.keys(PILLAR_EXPENSE_TREE[f.pillar] ?? {})
               .map((name) => ({ value: name, label: name })),
@@ -1453,10 +1438,10 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           },
           {
             key: 'categoryDetail',
-            label: 'Kategori 3 / Sub-Field Khusus (Level Lanjutan)',
+            label: 'Subkategori',
             labelOf: (f) => f.pillar === 'Giving'
-              ? f.subCategory === 'Offerings' ? 'Jenis persembahan' : 'Tujuan taburan'
-              : 'Kategori 3 / Sub-Field Khusus (Level Lanjutan)',
+              ? f.subCategory === 'Offerings' ? 'Jenis Persembahan' : 'Tujuan Taburan'
+              : 'Subkategori',
             type: 'select',
             optionsOf: (f) => {
               const details = PILLAR_EXPENSE_TREE[f.pillar]?.[f.subCategory] ?? [];
@@ -1468,31 +1453,31 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           },
           {
             key: 'incomePillar',
-            label: 'Kategori 1 (Pilar utama)',
+            label: 'Kelompok',
             type: 'select',
             options: topCategories(INCOME_TREE),
             showIf: isIncome,
           },
           {
             key: 'incomeCategory',
-            label: 'Kategori 2 (Sub-kategori)',
+            label: 'Kategori',
             type: 'select',
             optionsOf: (f) => midCategories(INCOME_TREE, f.incomePillar),
             showIf: isIncome,
           },
           {
             key: 'benefitScope',
-            label: 'Pemanfaatan ini untuk',
+            label: 'Untuk Siapa?',
             type: 'segmented',
             options: [
-              { value: 'self', label: 'Diri sendiri sepenuhnya' },
-              { value: 'shared', label: 'Dipakai bersama' },
+              { value: 'self', label: 'Diri Sendiri' },
+              { value: 'shared', label: 'Dipakai Bersama' },
             ],
             showIf: (f) => isExpense(f) && f.pillar !== 'Giving' && f.pillar !== 'Receivables',
           },
           {
             key: 'receivableId',
-            label: 'Pilih piutang yang dilunasi',
+            label: 'Piutang yang Dilunasi',
             type: 'select',
             options: receivableOptions.length > 0
               ? receivableOptions
@@ -1501,7 +1486,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           },
           {
             key: 'includeBudget',
-            label: 'Hitung ke anggaran?',
+            label: 'Masuk Anggaran?',
             type: 'segmented',
             options: [
               { value: 'no', label: 'Tidak' },
@@ -1511,7 +1496,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           },
           {
             key: 'budgetId',
-            label: 'Pilih anggaran',
+            label: 'Anggaran',
             type: 'select',
             options: budgetOptions.length > 0
               ? budgetOptions
@@ -1521,7 +1506,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           {
             key: 'note',
             label: 'Catatan',
-            placeholder: 'Tambahkan catatan',
+            placeholder: 'Boleh kosong',
             optional: true,
             suggestions: noteSuggestions,
           },
@@ -1556,19 +1541,19 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
 
       const configs: Record<CreateType, FormConfig> = {
         wallet: {
-          title: 'dompet',
-          description: 'Kartu kredit: isi limit dan tagihan yang belum dibayar; sisa limit dihitung otomatis.',
+          title: 'Dompet',
+          description: '',
           fields: [
             {
               key: 'medium',
-              label: 'Jenis dompet',
+              label: 'Jenis Dompet',
               type: 'select',
               options: [
                 { value: 'bank', label: 'Kartu Debit' },
                 { value: 'digital', label: 'Bank Digital' },
                 { value: 'credit', label: 'Kartu Kredit' },
-                { value: 'ewallet', label: 'E-Wallet' },
-                { value: 'cash', label: 'Uang Tunai' },
+                { value: 'ewallet', label: 'E-wallet' },
+                { value: 'cash', label: 'Tunai' },
               ],
             },
             {
@@ -1584,7 +1569,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
             },
             {
               key: 'bank',
-              label: 'Produk dompet',
+              label: 'Bank atau Layanan',
               type: 'select',
               optionsOf: (f) => walletProductsFor(f.medium).map((product) => ({
                 value: product.value,
@@ -1594,13 +1579,13 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
             },
             {
               key: 'balance',
-              label: 'Saldo saat ini',
+              label: 'Saldo Saat Ini',
               type: 'number',
               showIf: (f) => f.medium !== 'credit',
             },
             {
               key: 'cardNetwork',
-              label: 'Jaringan kartu',
+              label: 'Jaringan Kartu',
               type: 'select',
               optionsOf: (f) => [
                 { value: 'visa', label: 'Visa' },
@@ -1610,30 +1595,30 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
               showIf: (f) => f.medium === 'bank' || f.medium === 'digital' || f.medium === 'credit',
             },
             // Rekening & kartu diidentifikasi 4 digit terakhir; e-wallet pakai nomor HP.
-            { key: 'last4', label: '4 digit terakhir', placeholder: '0000', optional: true, showIf: (f) => f.medium === 'bank' || f.medium === 'digital' || f.medium === 'credit' },
+            { key: 'last4', label: '4 Digit Terakhir', placeholder: '0000', optional: true, showIf: (f) => f.medium === 'bank' || f.medium === 'digital' || f.medium === 'credit' },
             { key: 'phone', label: 'Nomor HP', placeholder: '08xxxxxxxxxx', optional: true, showIf: (f) => f.medium === 'ewallet' },
             {
               key: 'creditLimit',
-              label: 'Limit total kartu',
+              label: 'Limit Kartu',
               type: 'number',
               requiredIf: (f) => f.medium === 'credit',
               showIf: (f) => f.medium === 'credit',
             },
             {
               key: 'creditOutstanding',
-              label: 'Tagihan awal kartu',
-              labelOf: () => create.isEdit ? 'Tagihan periode sebelumnya' : 'Tagihan awal kartu',
+              label: 'Tagihan yang Belum Dibayar',
+              labelOf: () => create.isEdit ? 'Tagihan Periode Lalu' : 'Tagihan yang Belum Dibayar',
               type: 'number',
               optional: true,
               placeholder: '0',
               hint: create.isEdit
-                ? 'Terisi otomatis saat periode dibuka: tagihan akhir periode lalu + angsuran cicilan. Samakan dengan lembar tagihan bank bila berbeda.'
-                : 'Menjadi baseline tagihan pada periode berjalan pertama.',
+                ? 'Terisi otomatis tiap periode. Ubah kalau berbeda dengan lembar tagihan bank.'
+                : 'Dipakai sebagai tagihan awal di periode pertama.',
               showIf: (f) => f.medium === 'credit',
             },
             {
               key: 'creditAvailable',
-              label: 'Sisa limit saat ini',
+              label: 'Sisa Limit',
               type: 'computed',
               computedValue: (f) => {
                 const limit = toNumber(f.creditLimit);
@@ -1647,11 +1632,11 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
                   : toNumber(f.creditOutstanding);
                 return limit > 0
                   ? formatIDR(Math.max(0, limit - used))
-                  : 'Isi limit total terlebih dahulu';
+                  : 'Isi limit dulu';
               },
               hint: create.isEdit
-                ? 'Limit − (tagihan + cicilan yang belum ditagih).'
-                : 'Limit − tagihan awal.',
+                ? 'Limit − tagihan − cicilan yang belum ditagih.'
+                : 'Limit − tagihan.',
               showIf: (f) => f.medium === 'credit',
             },
           ],
@@ -1672,33 +1657,32 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
         // Transfer memakai form transaksi yang sama; hanya jenisnya sudah terpilih.
         transfer: { ...transaksiConfig, defaults: { ...transaksiConfig.defaults, txType: 'transfer', note: '' } },
         subscription: {
-          title: 'langganan',
-          description: 'Jadwal tagihan untuk pengingat. Pembayarannya tetap dicatat di Transaksi.',
+          title: 'Langganan',
+          description: 'Hanya pengingat. Pembayarannya dicatat di Transaksi.',
           fields: [
-            { key: 'name', label: 'Nama layanan', placeholder: 'Contoh: Netflix' },
+            { key: 'name', label: 'Nama Layanan', placeholder: 'Contoh: Netflix' },
             {
-              key: 'amount', label: 'Nominal per tagihan', type: 'number',
-              hint: 'Per tagihan; tidak mengurangi saldo.',
+              key: 'amount', label: 'Nominal per Tagihan', type: 'number',
             },
             {
               key: 'cycle',
-              label: 'Siklus',
+              label: 'Ditagih Tiap',
               type: 'select',
               options: [
-                { value: 'weekly', label: 'Mingguan' },
-                { value: 'monthly', label: 'Bulanan' },
-                { value: 'quarterly', label: '3 bulanan' },
-                { value: 'yearly', label: 'Tahunan' },
+                { value: 'weekly', label: 'Minggu' },
+                { value: 'monthly', label: 'Bulan' },
+                { value: 'quarterly', label: '3 Bulan' },
+                { value: 'yearly', label: 'Tahun' },
               ],
             },
-            { key: 'nextBillingDate', label: 'Tagihan berikutnya', type: 'date' },
-            { key: 'noEndDate', label: 'Tidak ada tanggal berakhir', type: 'checkbox', optional: true },
+            { key: 'nextBillingDate', label: 'Tagihan Berikutnya', type: 'date' },
+            { key: 'noEndDate', label: 'Tanpa Tanggal Berakhir', type: 'checkbox', optional: true },
             {
-              key: 'endDate', label: 'Tanggal berakhir', type: 'date',
+              key: 'endDate', label: 'Tanggal Berakhir', type: 'date',
               showIf: (f) => f.noEndDate !== 'yes',
               requiredIf: (f) => f.noEndDate !== 'yes',
             },
-            { key: 'reminderDaysBefore', label: 'Ingatkan (hari sebelumnya)', type: 'number' },
+            { key: 'reminderDaysBefore', label: 'Ingatkan Berapa Hari Sebelumnya', type: 'number' },
           ],
           defaults: {
             name: '',
@@ -1711,19 +1695,19 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           },
         },
         planning: {
-          title: 'rencana',
-          description: 'Buat simulasi tujuan tanpa memengaruhi saldo aktif.',
+          title: 'Rencana',
+          description: 'Hanya simulasi, saldo tidak berubah.',
           fields: [
-            { key: 'title', label: 'Judul rencana', placeholder: 'Contoh: Dana darurat' },
-            { key: 'target', label: 'Target nominal', type: 'number' },
-            { key: 'saved', label: 'Sudah terkumpul', type: 'number' },
-            { key: 'targetDate', label: 'Target tanggal', type: 'date' },
+            { key: 'title', label: 'Nama Rencana', placeholder: 'Contoh: Dana darurat' },
+            { key: 'target', label: 'Target', type: 'number' },
+            { key: 'saved', label: 'Sudah Terkumpul', type: 'number' },
+            { key: 'targetDate', label: 'Tanggal Target', type: 'date' },
             {
               key: 'status',
               label: 'Status',
               type: 'select',
               options: [
-                { value: 'draft', label: 'Draft' },
+                { value: 'draft', label: 'Draf' },
                 { value: 'active', label: 'Aktif' },
                 { value: 'done', label: 'Selesai' },
               ],
@@ -1732,15 +1716,15 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           defaults: { title: '', target: '', saved: '', targetDate: '', status: '' },
         },
         piutang: {
-          title: 'piutang',
-          description: 'Catat uang yang harus dikembalikan kepada kamu.',
+          title: 'Piutang',
+          description: 'Uang yang harus kembali ke kamu.',
           fields: [
-            { key: 'person', label: 'Nama orang', placeholder: 'Contoh: Budi' },
+            { key: 'person', label: 'Nama Orang', placeholder: 'Contoh: Budi' },
             {
               key: 'amount',
               label: 'Nominal',
               type: 'number',
-              hint: 'Dicatat sebagai piutang; saldo dompet tidak berubah.',
+              hint: 'Saldo dompet tidak berubah.',
               showIf: (f) => f.receivableEdit !== 'locked',
             },
             {
@@ -1748,53 +1732,53 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
               label: 'Nominal',
               type: 'computed',
               computedValue: (f) => formatIDR(toNumber(f.amount)),
-              hint: 'Mengikuti transaksi asalnya, yang tidak bisa diubah dari sini.',
+              hint: 'Mengikuti transaksi asalnya.',
               showIf: (f) => f.receivableEdit === 'locked',
             },
-            { key: 'source', label: 'Sumber', placeholder: 'Pinjaman / split bill' },
+            { key: 'source', label: 'Untuk Apa', placeholder: 'Contoh: Pinjaman' },
             { key: 'date', label: 'Tanggal', type: 'date', showIf: (f) => !f.receivableEdit },
           ],
           defaults: { person: '', amount: '', source: '', date: '', receivableEdit: '' },
         },
         budget: {
-          title: 'anggaran',
-          description: 'Batas belanja periode berjalan. Tautkan transaksi lewat kolom Anggaran di form transaksi.',
+          title: 'Anggaran',
+          description: 'Batas belanja di periode berjalan.',
           fields: [
-            { key: 'name', label: 'Nama anggaran', placeholder: 'Contoh: Makan bulan ini' },
-            { key: 'allocated', label: 'Alokasi', type: 'number', hint: 'Batas anggaran; dana tidak dipindahkan dari dompet.' },
+            { key: 'name', label: 'Nama Anggaran', placeholder: 'Contoh: Makan bulan ini' },
+            { key: 'allocated', label: 'Batas', type: 'number' },
           ],
           defaults: { name: '', allocated: '' },
         },
         periode: {
-          title: 'periode',
-          description: 'Rentang tanggal untuk anggaran dan laporan.',
+          title: 'Periode',
+          description: 'Anggaran dan laporan mengikuti tanggal ini.',
           fields: [
-            { key: 'alias', label: 'Nama periode', placeholder: 'Periode Juli' },
-            { key: 'start', label: 'Tanggal mulai', type: 'date' },
-            { key: 'end', label: 'Tanggal selesai', type: 'date' },
+            { key: 'alias', label: 'Nama Periode', placeholder: 'Contoh: Juli 2027' },
+            { key: 'start', label: 'Tanggal Mulai', type: 'date' },
+            { key: 'end', label: 'Tanggal Selesai', type: 'date' },
             {
               key: 'activationMode',
-              label: 'Setelah periode dibuat',
+              label: 'Setelah Dibuat',
               type: 'segmented',
               options: [
-                { value: 'draft', label: 'Simpan sebagai draft' },
-                { value: 'closeAndOpen', label: 'Tutup & buka' },
+                { value: 'draft', label: 'Simpan jadi Draf' },
+                { value: 'closeAndOpen', label: 'Langsung Mulai' },
               ],
               showIf: () => !create.isEdit && Boolean(activePeriod),
             },
             {
               key: 'currentPeriodSummary',
-              label: 'Periode yang akan ditutup',
+              label: 'Periode yang Ditutup',
               type: 'computed',
               computedValue: () => activePeriod
                 ? `${activePeriod.alias} · ${new Date(activePeriod.start).toLocaleDateString(numLocale, { day: 'numeric', month: 'short', year: 'numeric' })} – ${new Date(activePeriod.end).toLocaleDateString(numLocale, { day: 'numeric', month: 'short', year: 'numeric' })}`
                 : 'Tidak ada periode berjalan',
-              hint: 'Transaksi dan laporan periode ini akan dikunci sebagai arsip.',
+              hint: 'Transaksinya tidak bisa diubah lagi.',
               showIf: (f) => !create.isEdit && Boolean(activePeriod) && f.activationMode === 'closeAndOpen',
             },
             {
               key: 'transitionConfirmed',
-              label: 'Saya sudah memeriksa transaksi dan memahami periode berjalan akan ditutup.',
+              label: 'Transaksi sudah saya periksa. Periode berjalan boleh ditutup.',
               type: 'checkbox',
               requiredIf: (f) => f.activationMode === 'closeAndOpen',
               showIf: (f) => !create.isEdit && Boolean(activePeriod) && f.activationMode === 'closeAndOpen',
@@ -1809,55 +1793,55 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           },
         },
         orang: {
-          title: 'peserta',
-          description: 'Tambahkan orang ke pembagian tagihan saat ini.',
+          title: 'Peserta',
+          description: 'Ikut dibagi di tagihan ini.',
           fields: [
-            { key: 'name', label: 'Nama peserta', placeholder: 'Contoh: Doni' },
-            { key: 'share', label: 'Porsi nominal', type: 'number' },
+            { key: 'name', label: 'Nama Peserta', placeholder: 'Contoh: Doni' },
+            { key: 'share', label: 'Bagian', type: 'number' },
           ],
           defaults: { name: '', share: '' },
         },
         tabungan: {
-          title: 'tabungan',
-          description: 'Dana yang disisihkan di dalam dompet. Mulai dari Rp0; isi lewat Transfer.',
+          title: 'Tabungan',
+          description: 'Mulai dari Rp 0. Isi lewat Transfer.',
           fields: [
             { key: 'emoji', label: 'Ikon (emoji)', placeholder: '🎓' },
-            { key: 'name', label: 'Nama tabungan', placeholder: 'Masukkan nama tabungan' },
+            { key: 'name', label: 'Nama Tabungan', placeholder: 'Contoh: Dana darurat' },
             {
               key: 'ownership',
-              label: 'Dana ini untuk',
+              label: 'Untuk Siapa?',
               type: 'segmented',
               options: [
-                { value: 'self', label: 'Diri sendiri' },
-                { value: 'other', label: 'Orang lain' },
+                { value: 'self', label: 'Diri Sendiri' },
+                { value: 'other', label: 'Orang Lain' },
               ],
             },
-            { key: 'walletId', label: 'Disimpan di dompet', type: 'select', options: debitWallets },
+            { key: 'walletId', label: 'Disimpan di Dompet', type: 'select', options: debitWallets },
             { key: 'target', label: 'Target', type: 'number' },
-            { key: 'targetDate', label: 'Target tanggal', type: 'date' },
+            { key: 'targetDate', label: 'Tanggal Target', type: 'date' },
           ],
           defaults: { emoji: '', name: '', ownership: 'self', walletId: '', target: '', targetDate: '' },
         },
         sisihkan: {
-          title: 'sisihkan',
-          description: 'Pindahkan dari saldo tersedia ke tabungan ini (dompet sama).',
-          fields: [{ key: 'amount', label: 'Jumlah disisihkan', type: 'number' }],
+          title: 'Sisihkan',
+          description: 'Diambil dari saldo dompet yang sama.',
+          fields: [{ key: 'amount', label: 'Nominal', type: 'number' }],
           defaults: { amount: '' },
         },
         ambil: {
-          title: 'tarik',
-          description: 'Tarik sebagian tabungan ke saldo tersedia.',
-          fields: [{ key: 'amount', label: 'Jumlah ditarik', type: 'number' }],
+          title: 'Tarik',
+          description: 'Kembali ke saldo dompet.',
+          fields: [{ key: 'amount', label: 'Nominal', type: 'number' }],
           defaults: { amount: '' },
         },
         reminder: {
-          title: 'pengingat',
-          description: 'Muncul di Kalender dan agenda Beranda pada tanggalnya.',
+          title: 'Pengingat',
+          description: 'Muncul di Kalender dan Beranda.',
           fields: [
-            { key: 'title', label: 'Judul pengingat', placeholder: 'Contoh: Bayar SPP Jeje' },
+            { key: 'title', label: 'Pengingat', placeholder: 'Contoh: Bayar uang sekolah' },
             { key: 'date', label: 'Tanggal', type: 'date' },
-            { key: 'amount', label: 'Nominal', type: 'number', optional: true, hint: 'Hanya untuk pengingat; tidak membuat transaksi.' },
-            { key: 'note', label: 'Catatan', placeholder: 'Detail tambahan', optional: true },
+            { key: 'amount', label: 'Nominal', type: 'number', optional: true, hint: 'Tidak membuat transaksi.' },
+            { key: 'note', label: 'Catatan', placeholder: 'Boleh kosong', optional: true },
           ],
           defaults: { title: '', date: '', amount: '', note: '' },
         },
@@ -1889,8 +1873,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
       setReadNotifs(rows.filter((row) => row.read_at).map((row) => row.id as string));
       setNotifications(rows.map((row) => ({
         id: row.id as string,
-        title: row.title as string,
-        body: row.body as string,
+        ...notificationText(row.title as string, row.body as string),
         when: new Date(row.created_at as string).toLocaleDateString(numLocale, {
           day: 'numeric',
           month: 'short',
@@ -1925,7 +1908,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
       .eq('id', id);
     if (error) {
       setReadNotifs((current) => isRead ? [...current, id] : current.filter((entry) => entry !== id));
-      notify(`Gagal mengubah notifikasi: ${error.message}`);
+      notify(`Notifikasi gagal diubah. Coba lagi.`);
     }
   };
   const markAllRead = async () => {
@@ -1936,7 +1919,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
     });
     if (error) {
       setReadNotifs(before);
-      notify(`Gagal menandai notifikasi: ${error.message}`);
+      notify(`Notifikasi gagal ditandai. Coba lagi.`);
     }
   };
   const unreadCount = notifications.filter((entry) => !readNotifs.includes(entry.id)).length;
@@ -2065,6 +2048,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
         return;
       }
       setFormDraftReady(false);
+      setFormLoad(saved.id ? 'loading' : 'ready');
       setCreate({
         type: saved.type,
         isEdit: saved.isEdit,
@@ -2128,7 +2112,8 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
     setLinkedOptions({});
     setLinkedWallets([]);
     setForm({ ...config.defaults, ...presetDate, ...savedDraft, ...presetSavingTransfer });
-    setFormDraftReady(true);
+    // Draf baru disimpan setelah isinya termuat; form yang masih kosong tidak boleh menimpanya.
+    setFormDraftReady(!create.id);
     if (!create.id) return;
     let cancelled = false;
 
@@ -2171,7 +2156,8 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
       if (create.type === 'transaksi' || create.type === 'transfer') {
         data = await repos.transactions.get(create.id!);
       }
-      if (!data || cancelled) return;
+      if (cancelled || create.type === 'sisihkan' || create.type === 'ambil') return;
+      if (!data) throw new Error('Data ini sudah dihapus.');
       const isTransaction = create.type === 'transaksi' || create.type === 'transfer';
       if (isTransaction && create.isEdit) {
         // Dompet arsip harus sudah ada di daftar sebelum form diisi: jenis dompetnya menentukan
@@ -2184,7 +2170,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           setLinkedWallets(linked.wallets);
         } catch (caught) {
           if (cancelled) return;
-          notify(caught instanceof Error ? caught.message : 'Gagal memuat data terkait');
+          notify(caught instanceof Error ? caught.message : 'Rincian transaksi gagal dimuat. Coba lagi.');
         }
         setEditingTransaction(transaction);
       }
@@ -2263,7 +2249,14 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
         : null;
       setForm({ ...config.defaults, ...loaded, ...(spread ?? {}), ...settlement, ...receivableEdit, ...savedDraft });
     };
-    void load();
+    load().then(
+      () => {
+        if (cancelled) return;
+        setFormLoad('ready');
+        setFormDraftReady(true);
+      },
+      () => { if (!cancelled) setFormLoad('error'); },
+    );
     return () => { cancelled = true; };
     // `repos` dan `formConfig` sengaja bukan dependency: keduanya dapat memperoleh
     // identitas baru saat token/options disegarkan. Form hanya boleh diinisialisasi
@@ -2279,6 +2272,17 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
       /* sessionStorage diblokir — state React tetap menjadi fallback. */
     }
   }, [auth.user?.id, auth.workspaceId, create, form, formDraftReady, sheet]);
+
+  // Yang baru berubah hanya kategorinya, jadi form langsung menunjukkan bagian itu.
+  useEffect(() => {
+    if (sheet !== 'create' || formLoad !== 'ready' || !create.releasedReceivable) return;
+    // Hanya isi form yang digulir; scrollIntoView ikut menggeser judul panelnya keluar layar.
+    const scroller = formScrollRef.current;
+    const section = scroller?.querySelector('[data-field="pillar"]')?.closest('fieldset');
+    if (scroller && section) {
+      scroller.scrollTop += section.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    }
+  }, [create, formLoad, sheet]);
 
   // Alokasi selalu terikat ke satu kartu tujuan. Saat kartu atau jenis transaksi
   // berubah, pilihan dari kartu sebelumnya tidak boleh ikut terbawa diam-diam.
@@ -2351,7 +2355,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
       return;
     }
     if (isTransactionForm && form.txType === 'expense' && form.pillar === 'Giving' && !givingCategoryIsComplete(form)) {
-      notify('Pilih rincian Giving sampai kategori terakhir');
+      notify('Pilih rincian Giving dulu');
       return;
     }
     if (
@@ -2359,7 +2363,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
       && form.walletId === form.toWalletId
       && (!form.savingId || form.savingId === 'none')
     ) {
-      notify('Transfer dalam dompet yang sama harus masuk ke tabungan');
+      notify('Pilih tabungan, atau pilih dompet tujuan lain');
       return;
     }
     if (
@@ -2368,11 +2372,11 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
       && [form.walletId, form.toWalletId].every((walletId) =>
         walletOptions.some((wallet) => wallet.value === walletId && wallet.kind === 'credit'))
     ) {
-      notify('Transfer antar kartu kredit tidak didukung. Tarik tunai hanya ke dompet debit.');
+      notify('Tarik tunai hanya bisa ke rekening, e-wallet, atau tunai');
       return;
     }
     if (create.type === 'periode' && form.end < form.start) {
-      notify('Tanggal selesai periode tidak boleh sebelum tanggal mulai');
+      notify('Tanggal selesai harus setelah tanggal mulai');
       return;
     }
     if (
@@ -2400,15 +2404,15 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
         const creditLimit = toNumber(form.creditLimit);
         const creditOutstanding = toNumber(form.creditOutstanding);
         if (medium === 'credit' && creditLimit <= 0) {
-          notify('Limit total kartu harus lebih dari Rp0');
+          notify('Limit kartu harus lebih dari Rp 0');
           return;
         }
         if (medium === 'credit' && creditOutstanding < 0) {
-          notify('Tagihan bulan sebelumnya tidak boleh kurang dari Rp0');
+          notify('Tagihan periode lalu tidak boleh kurang dari Rp 0');
           return;
         }
         if (medium === 'credit' && creditOutstanding > creditLimit) {
-          notify('Tagihan bulan sebelumnya tidak boleh melebihi limit total kartu');
+          notify('Tagihan periode lalu melebihi limit kartu');
           return;
         }
         let reconciledCreditBalance = creditOutstanding;
@@ -2474,8 +2478,8 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           const delta = payload.balance - (before?.balance ?? 0);
           if (before && delta !== 0) {
             extraNote = medium === 'credit'
-              ? ` · tagihan disesuaikan ${formatIDR(Math.abs(delta))} melalui jurnal internal`
-              : ` · selisih ${formatIDR(Math.abs(delta))} diperbarui di jurnal internal`;
+              ? `, tagihan disesuaikan ${formatIDR(Math.abs(delta))}`
+              : `, saldo disesuaikan ${formatIDR(Math.abs(delta))}`;
           }
         } else {
           const existingWallets = await repos.wallets.list();
@@ -2511,7 +2515,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
             || installmentTenorMonths < 2
             || installmentTenorMonths > 120)
         ) {
-          notify('Tenor cicilan harus antara 2 dan 120 bulan');
+          notify('Cicilan harus antara 2 dan 120 bulan');
           return;
         }
         if (
@@ -2520,11 +2524,11 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
             || installmentPaidMonths < 0
             || installmentPaidMonths >= (installmentTenorMonths ?? 0))
         ) {
-          notify('Angsuran yang sudah lunas harus 0 sampai tenor − 1');
+          notify('Yang sudah dibayar harus lebih sedikit dari jumlah bulan');
           return;
         }
         if (installmentTenorMonths !== undefined && !installmentTerms) {
-          notify('Periksa cicilan, harga barang, bunga, dan tenor. Harga barang harus di atas Rp0.');
+          notify('Periksa lagi cicilan, bunga, dan jumlah bulan');
           return;
         }
         const amount = installmentTerms?.monthlyAmount ?? toNumber(form.amount);
@@ -2542,13 +2546,13 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
             (destinationCard?.previousPeriodBill ?? 0) - paymentsThisPeriod,
           );
           if (amount > remainingPreviousBill) {
-            notify('Nominal transfer melebihi sisa tagihan periode sebelumnya');
+            notify('Nominal melebihi sisa tagihan periode lalu');
             return;
           }
         }
         if (cashAdvanceCard) {
           if (!Number.isInteger(cashAdvanceFee) || cashAdvanceFee < 0) {
-            notify('Biaya tarik tunai tidak valid');
+            notify('Periksa lagi biaya tarik tunai');
             return;
           }
           const { limit, available } = cardPositionFor(cashAdvanceCard.wallet);
@@ -2566,7 +2570,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
               : [];
           });
         if (isCreditPayment && creditPaymentAllocationTotal > amount) {
-          notify('Total cicilan yang dicentang melebihi nominal pembayaran');
+          notify('Cicilan yang dipilih melebihi nominal pembayaran');
           return;
         }
         const isPiutang = type === 'expense' && form.pillar === 'Receivables';
@@ -2647,11 +2651,11 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
               note: CASH_ADVANCE_FEE_NOTE,
               date: payload.date,
             });
-            extraNote = ` · biaya ${formatIDR(cashAdvanceFee)} dicatat`;
+            extraNote = `, biaya ${formatIDR(cashAdvanceFee)} ikut dicatat`;
           } catch (caught) {
             // Pokoknya sudah tersimpan: form tetap ditutup agar tidak tersimpan dua kali.
             const reason = caught instanceof Error ? caught.message : 'alasan tidak diketahui';
-            extraNote = ` · biaya tarik tunai gagal dicatat (${reason}), catat manual sebagai pengeluaran kartu`;
+            extraNote = `. Biaya tarik tunai gagal dicatat (${reason}), catat sendiri sebagai pengeluaran kartu`;
           }
         }
       }
@@ -2701,7 +2705,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
         const saving = id ? await repos.savings.get(id) : null;
         const amount = toNumber(form.amount);
         if (!saving || amount <= 0) {
-          notify('Masukkan jumlah yang valid');
+          notify('Isi nominal lebih dari Rp 0');
           return;
         }
         if (create.type === 'sisihkan') {
@@ -2712,13 +2716,13 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
             .reduce((sum, sv) => sum + sv.balance, 0);
           const available = (wallet?.balance ?? 0) - reservedOthers;
           if (amount > available) {
-            notify(`Saldo tersedia ${wallet?.name ?? 'dompet'} cuma ${formatIDR(available)}`);
+            notify(`Saldo ${wallet?.name ?? 'dompet'} yang bisa dipakai ${formatIDR(available)}`);
             return;
           }
           await repos.commands.adjustSaving(id!, amount, 'reserve');
         } else {
           if (amount > saving.balance) {
-            notify(`Maksimal ${formatIDR(saving.balance)} bisa ditarik`);
+            notify(`Paling banyak ${formatIDR(saving.balance)}`);
             return;
           }
           await repos.commands.adjustSaving(id!, amount, 'release');
@@ -2791,7 +2795,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
       const savedAmount = formatIDR(toNumber(form.amount));
       notify(
         create.type === 'orang'
-          ? `${form.name || 'Peserta'} ditambahkan ke pembagian`
+          ? `${form.name || 'Peserta'} ditambahkan`
           : create.type === 'periode' && closedPeriodName
             ? `${closedPeriodName} ditutup · ${form.alias.trim()} dibuka`
           : create.type === 'sisihkan'
@@ -2801,7 +2805,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
               : `${formConfig(create.type).title} berhasil ${shouldUpdate ? 'diperbarui' : 'disimpan'}${extraNote}`,
       );
     } catch (caught) {
-      notify(caught instanceof Error ? caught.message : 'Data gagal disimpan');
+      notify(caught instanceof Error ? caught.message : 'Gagal disimpan. Coba lagi.');
     } finally {
       setSaving(false);
     }
@@ -2818,28 +2822,63 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
       ?? wallets.find((entry) => entry.id !== walletId && entry.kind === 'debit');
 
     if (wallet.balance > 0 && !fallback) {
-      throw new Error('Buat atau pilih dompet debit tujuan sebelum mengarsipkan dompet ini');
+      throw new Error('Buat dompet lain dulu untuk menampung saldonya');
     }
     await repos.commands.archiveWallet(walletId, fallback?.id);
     if (prefs.defaultWalletId === walletId) setPref('defaultWalletId', fallback?.id ?? '');
     if (wallet.balance <= 0 || !fallback) return '';
     return wallet.kind === 'credit'
-      ? ` · sisa tagihan ${formatIDR(wallet.balance)} dibayar dari ${fallback.name}`
-      : ` · saldo ${formatIDR(wallet.balance)} pindah ke ${fallback.name}`;
+      ? `, sisa tagihan ${formatIDR(wallet.balance)} dibayar dari ${fallback.name}`
+      : `, saldo ${formatIDR(wallet.balance)} pindah ke ${fallback.name}`;
   };
+
+  // Piutang dari pengeluaran: transaksinya tetap ada setelah piutangnya dihapus.
+  const itemReceivable = item.type === 'piutang'
+    ? receivableRecords.find((entry) => entry.id === item.id)
+    : undefined;
+  const itemSource = itemReceivable
+    && transactionOptions.find((transaction) => transaction.id === itemReceivable.sourceTransactionId);
+  const sourceBecomesGiving = Boolean(itemSource) && itemSource!.owedAmount === itemSource!.amount;
+  const itemTransaction = item.type === 'transaksi' || item.type === 'transfer'
+    ? transactionOptions.find((transaction) => transaction.id === item.id)
+    : undefined;
+  const walletName = (id?: string) => walletOptions.find((wallet) => wallet.value === id)?.label;
+  const itemRows: Array<[string, string | undefined]> = itemTransaction ? [
+    [t('item.amount'), formatIDR(itemTransaction.amount)],
+    [t('tx.category'), itemTransaction.labels.join(' › ')],
+    [t('item.wallet'), [itemTransaction.walletId, itemTransaction.toWalletId]
+      .map(walletName).filter(Boolean).join(' → ')],
+    [t('item.date'), new Date(itemTransaction.date).toLocaleDateString(
+      prefs.language === 'EN' ? 'en-US' : 'id-ID', { day: 'numeric', month: 'long', year: 'numeric' },
+    )],
+  ] : itemReceivable ? [
+    [t('piutang.outstanding'), formatIDR(itemReceivable.amount - (itemReceivable.paid ?? 0))],
+    [t('item.source'), itemReceivable.source],
+  ] : [];
 
   const removeItem = async () => {
     if (!item.id) {
       close();
       return;
     }
+    setRemoving(true);
     try {
+      if (item.type === 'piutang') {
+        await repos.receivables.remove(item.id);
+        bumpData();
+        if (sourceBecomesGiving) {
+          openCreate('transaksi', true, itemSource!.note, itemSource!.id, true);
+        } else {
+          close();
+          notify(`Piutang ${item.name} dihapus`);
+        }
+        return;
+      }
       let removalNote = '';
       if (item.type === 'wallet') removalNote = await removeWallet(item.id);
       if (item.type === 'subscription') await repos.subscriptions.remove(item.id);
       if (item.type === 'planning') await repos.plans.remove(item.id);
       if (item.type === 'tabungan') await repos.savings.remove(item.id);
-      if (item.type === 'piutang') await repos.receivables.remove(item.id);
       if (item.type === 'budget') await repos.budgets.remove(item.id);
       if (item.type === 'reminder') await repos.reminders.remove(item.id);
       if (item.type === 'periode') await repos.periods.remove(item.id);
@@ -2850,7 +2889,9 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
       close();
       notify(`${item.name} dihapus${removalNote}`);
     } catch (caught) {
-      notify(caught instanceof Error ? caught.message : 'Data gagal dihapus');
+      notify(caught instanceof Error ? caught.message : 'Gagal dihapus. Coba lagi.');
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -2885,9 +2926,9 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
 
   const currentConfig = formConfig(create.type);
   const formDescription = editingClosedPeriod
-    ? 'Transaksi ini dari periode yang sudah ditutup. Nominal, dompet, dan tanggalnya terkunci; catatan, kategori, dan rincian lainnya tetap bisa diubah, termasuk menjadikannya piutang.'
+    ? 'Periode ditutup: nominal dan dompet terkunci.'
     : editingPaidInstallment
-      ? 'Cicilan ini sudah punya pembayaran, jadi jenis dan kartunya terkunci. Pembayarannya ikut menyesuaikan bila nominal atau tenornya diubah.'
+      ? 'Sudah pernah dibayar: jenis dan kartu terkunci.'
       : currentConfig.description;
   const creditPaymentCandidates = installmentOptions
     .filter((transaction) =>
@@ -2901,7 +2942,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
     )
     .map((transaction) => ({
       id: transaction.id,
-      title: transaction.note?.trim() || transaction.merchant?.trim() || transaction.labels.at(-1) || 'Transaksi cicilan',
+      title: transaction.note?.trim() || transaction.merchant?.trim() || transaction.labels.at(-1) || 'Cicilan',
       date: transaction.date,
       amount: transaction.amount,
       transaction,
@@ -2946,12 +2987,12 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
     const enteredAmount = toNumber(form[field.key]);
     if ((field.key === 'amount' || field.key === 'installmentItemTotal')
       && (create.type === 'transaksi' || create.type === 'transfer')) {
-      if (!walletsLoaded) return { text: 'Memuat saldo dompet…' };
+      if (!walletsLoaded) return { text: 'Memuat saldo' };
       const selected = walletOptions.find((option) => option.value === form.walletId);
-      if (!selected) return { text: 'Pilih dompet untuk melihat saldonya.' };
+      if (!selected) return { text: 'Pilih dompet dulu untuk melihat saldonya.' };
       if (selected.kind === 'credit') {
-        if (!installmentsLoaded) return { text: `Memuat sisa limit ${selected.label}…` };
-        const { available, installmentUnbilled } = cardPositionFor(selected.wallet);
+        if (!installmentsLoaded) return { text: 'Memuat sisa limit' };
+        const { available } = cardPositionFor(selected.wallet);
         const quote = form.txType === 'expense' && form.isInstallment === 'yes' ? quoteForInstallmentForm(form) : null;
         const paid = quote ? toNumber(form.installmentPaidMonths) : 0;
         const alreadyPaid = quote
@@ -2962,44 +3003,44 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           ? quote.totalPayable - alreadyPaid
           : enteredAmount + (isCashAdvance ? toNumber(form.cashAdvanceFee) : 0);
         return {
-          text: `Sisa limit ${selected.label}: ${formatted(available)}`
-            + (installmentUnbilled > 0 ? ` · cicilan belum ditagih ${formatted(installmentUnbilled)}` : ''),
+          text: `Sisa limit ${formatted(available)}`,
           warning: !create.isEdit && (form.txType === 'expense' || isCashAdvance) && newCharge > available
-            ? isCashAdvance ? 'Tarik tunai dan biayanya melebihi sisa limit kartu.' : 'Melebihi sisa limit kartu.'
+            ? isCashAdvance ? 'Tarik tunai dan biayanya melebihi sisa limit.' : 'Melebihi sisa limit.'
             : undefined,
         };
       }
       if (!savingsLoaded) {
-        return { text: `Saldo ${selected.label}: ${formatted(selected.wallet.balance)} · Menghitung dana tersedia…` };
+        return { text: `Saldo ${formatted(selected.wallet.balance)}` };
       }
       const reserved = savingOptions
         .filter((saving) => saving.walletId === selected.value)
         .reduce((total, saving) => total + saving.balance, 0);
       const available = selected.wallet.balance - reserved;
       return {
-        text: `Saldo ${selected.label}: ${formatted(selected.wallet.balance)}`
-          + (reserved > 0 ? ` · Tersedia setelah tabungan: ${formatted(available)}` : ''),
+        text: reserved > 0
+          ? `Bisa dipakai ${formatted(available)}, sisanya tabungan`
+          : `Saldo ${formatted(available)}`,
         warning: !create.isEdit && form.txType !== 'income' && enteredAmount > available
-          ? 'Nominal melebihi saldo tersedia.' : undefined,
+          ? 'Melebihi saldo yang bisa dipakai.' : undefined,
       };
     }
     if (field.key === 'installmentInterestTotal') {
       const quote = quoteForInstallmentForm(form);
       return { text: quote
-        ? `Total bunga selama tenor · ${((quote.interestTotal / quote.itemTotal) * 100).toLocaleString('id-ID', { maximumFractionDigits: 2 })}% dari harga barang`
-        : 'Isi total bunga selama tenor, bukan bunga per bulan.' };
+        ? `${((quote.interestTotal / quote.itemTotal) * 100).toLocaleString('id-ID', { maximumFractionDigits: 2 })}% dari harga barang`
+        : 'Jumlah bunga dari awal sampai lunas.' };
     }
     if (field.key === 'amount' && (create.type === 'ambil' || create.type === 'sisihkan')) {
-      if (!savingsLoaded) return { text: 'Memuat saldo tabungan…' };
+      if (!savingsLoaded) return { text: 'Memuat saldo' };
       const saving = savingOptions.find((option) => option.value === create.id);
       if (!saving) return null;
       if (create.type === 'ambil') {
         return {
-          text: `Saldo tabungan ${saving.label}: ${formatted(saving.balance)}`,
-          warning: enteredAmount > saving.balance ? 'Nominal melebihi saldo tabungan.' : undefined,
+          text: `Isi tabungan ${formatted(saving.balance)}`,
+          warning: enteredAmount > saving.balance ? 'Melebihi isi tabungan.' : undefined,
         };
       }
-      if (!walletsLoaded) return { text: 'Memuat saldo dompet…' };
+      if (!walletsLoaded) return { text: 'Memuat saldo' };
       const wallet = walletOptions.find((option) => option.value === saving.walletId);
       if (!wallet) return null;
       const reserved = savingOptions
@@ -3007,15 +3048,14 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
         .reduce((total, option) => total + option.balance, 0);
       const available = wallet.wallet.balance - reserved;
       return {
-        text: `Saldo ${wallet.label}: ${formatted(wallet.wallet.balance)}`
-          + ` · Tersedia setelah tabungan: ${formatted(available)}`,
-        warning: enteredAmount > available ? 'Nominal melebihi saldo tersedia.' : undefined,
+        text: `Bisa dipakai ${formatted(available)}`,
+        warning: enteredAmount > available ? 'Melebihi saldo yang bisa dipakai.' : undefined,
       };
     }
     if (field.key === 'target' && create.type === 'tabungan' && create.isEdit) {
-      if (!savingsLoaded) return { text: 'Memuat saldo tabungan…' };
+      if (!savingsLoaded) return { text: 'Memuat saldo' };
       const saving = savingOptions.find((option) => option.value === create.id);
-      return saving ? { text: `Sudah terkumpul: ${formatted(saving.balance)}` } : null;
+      return saving ? { text: `Terkumpul ${formatted(saving.balance)}` } : null;
     }
     return null;
   };
@@ -3045,8 +3085,8 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
       onClick={() => setShowTransactionDetails((shown) => !shown)}
     >
       <span>
-        <b>{showTransactionDetails ? 'Sembunyikan detail opsional' : 'Tambahkan detail opsional'}</b>
-        <small>Catatan, tempat, atau anggaran</small>
+        <b>{showTransactionDetails ? 'Tutup rincian' : 'Tambah rincian'}</b>
+        <small>Catatan, Tempat, atau Anggaran</small>
       </span>
       <Chevron />
     </button>
@@ -3201,17 +3241,19 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
               <div className="archive-period-banner">
                 <span className="archive-period-icon"><Lock /></span>
                 <span>
-                  <small>Mode arsip · hanya lihat</small>
+                  <small>Arsip</small>
                   <b>{viewPeriod.alias}</b>
                 </span>
                 <button type="button" onClick={() => go('period')}>Ringkasan</button>
-                <button type="button" onClick={() => setPeriodId(null)}>Periode Aktif</button>
+                <button type="button" onClick={() => setPeriodId(null)}>Periode Berjalan</button>
               </div>
             )}
 
             {/* Key dipasang di sini, bukan di .viewport: kalau di viewport, topbar ikut
                 remount dan beranimasi ulang tiap kali data berubah. */}
-            <div className="page" key={`${tab}-${dataVersion}`}>{screens[tab]}</div>
+            <div className="page" key={`${tab}-${dataVersion}`}>
+              {tab === 'profile' || tab === 'split' ? screens[tab] : <DataGate>{screens[tab]}</DataGate>}
+            </div>
           </div>
 
           <div className="nav"><div className="navbar">
@@ -3367,18 +3409,77 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           })}
         </section>
 
-        <section className={`sheet${sheet === 'item' ? ' show' : ''}`} aria-label="Tindakan item">
+        <section className={`sheet${sheet === 'item' ? ' show' : ''}`} aria-label="Pilihan">
           <button className="sheet-close" onClick={close} aria-label="Tutup"><Close /></button>
-          <div className="grab" /><h3>{item.name}</h3>
-          <p className="item-sub">{item.type === 'tabungan' ? t('wallets.savingsLabel') : t(`tab.${
-            item.type === 'transaksi' || item.type === 'transfer' ? 'tx' :
-            item.type === 'subscription' ? 'subs' :
-            item.type === 'planning' ? 'planning' :
-            item.type === 'piutang' ? 'piutang' :
-            item.type === 'budget' ? 'budget' :
-            item.type === 'reminder' ? 'calendar' :
-            item.type === 'periode' ? 'period' : 'wallets'
-          }.title`)}</p>
+          <div className="grab" />
+          {confirmingRemoval && itemReceivable ? (
+            <>
+              <h3>{t('piutang.deleteTitle')}</h3>
+              <div className="outcome">
+                <div className="gone">
+                  <span className="ax"><Trash /></span>
+                  <div>
+                    <b>{t('piutang.deleteReceivable')}</b>
+                    <small>{itemReceivable.person} · {formatIDR(itemReceivable.amount - (itemReceivable.paid ?? 0))}</small>
+                  </div>
+                  <em>{t('piutang.deleteGone')}</em>
+                </div>
+                {(itemReceivable.paid ?? 0) > 0 && (
+                  <div>
+                    <span className="ax"><Check /></span>
+                    <div>
+                      <b>{t('piutang.deletePaid')}</b>
+                      <small>{formatIDR(itemReceivable.paid ?? 0)}</small>
+                    </div>
+                    <em>{t('piutang.deleteKept')}</em>
+                  </div>
+                )}
+                {itemSource && (
+                  <div>
+                    <span className="ax"><ListIcon /></span>
+                    <div>
+                      <b>{t('piutang.deleteTx')}</b>
+                      <small>{itemSource.note || itemSource.labels.at(-1)}</small>
+                      {sourceBecomesGiving && (
+                        <span className="shift">
+                          <span className="chip">Receivables</span>
+                          <ChevronR aria-hidden="true" />
+                          <span className="chip" data-cat={categoryTone('Social')}>Giving › Social</span>
+                        </span>
+                      )}
+                    </div>
+                    <em>{t('piutang.deleteKept')}</em>
+                  </div>
+                )}
+                <div>
+                  <span className="ax"><WalletIcon /></span>
+                  <div>
+                    <b>{t('piutang.deleteBalance')}</b>
+                    {walletName(itemSource?.walletId) && <small>{walletName(itemSource?.walletId)}</small>}
+                  </div>
+                  <em>{t('piutang.deleteSame')}</em>
+                </div>
+              </div>
+              <div className="settlement-actions">
+                <button type="button" className="settlement-cancel" disabled={removing} onClick={() => setConfirmingRemoval(false)}>
+                  {t('common.cancel')}
+                </button>
+                <button type="button" className="cta danger" disabled={removing} onClick={() => void removeItem()}>
+                  {removing ? t('common.deleting') : t('piutang.deleteCta')}
+                </button>
+              </div>
+            </>
+          ) : (
+          <>
+          <h3>{item.name}</h3>
+          <p className="item-sub">{formConfig(item.type).title}</p>
+          {itemRows.length > 0 && (
+            <dl className="item-facts">
+              {itemRows.map(([label, value]) => value && (
+                <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+              ))}
+            </dl>
+          )}
           {!isArchivePeriod && item.type === 'tabungan' && (
             <>
               <button
@@ -3404,31 +3505,52 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
             </button>
           )}
           {(!isArchivePeriod || item.type === 'periode') && (item.type !== 'periode' || itemPeriod?.status === 'draft') && (
-            <button className="act danger" onClick={() => void removeItem()}>
-              <span className="ax"><Trash /></span> {t('common.delete')}
+            <button
+              className="act danger"
+              disabled={removing}
+              onClick={() => item.type === 'piutang' ? setConfirmingRemoval(true) : void removeItem()}
+            >
+              <span className="ax"><Trash /></span> {removing ? t('common.deleting') : t('common.delete')}
             </button>
+          )}
+          </>
           )}
         </section>
 
-        <section className={`sheet form-sheet${sheet === 'create' ? ' show' : ''}`} aria-label="Form data">
+        <section className={`sheet form-sheet${sheet === 'create' ? ' show' : ''}`} aria-label="Form">
           <button className="sheet-close" onClick={close} aria-label="Tutup"><Close /></button>
           <div className="grab" />
           <h3>
             {create.type === 'sisihkan'
-              ? `Sisihkan ke ${create.name ?? 'tabungan'}`
+              ? `Sisihkan ke ${create.name ?? 'Tabungan'}`
               : create.type === 'ambil'
-                ? `Tarik dari ${create.name ?? 'tabungan'}`
+                ? `Tarik dari ${create.name ?? 'Tabungan'}`
                 : `${create.isEdit ? 'Edit' : create.duplicate ? 'Duplikat' : 'Tambah'} ${currentConfig.title}`}
           </h3>
-          <p className="lead">{formDescription}</p>
-          <form onSubmit={(event) => void saveForm(event)}>
+          {create.releasedReceivable && (
+            <div className="form-notice" role="status">
+              <Check aria-hidden="true" />
+              <div><b>{t('piutang.deleteDone')}</b><small>{t('piutang.deleteNotice')}</small></div>
+            </div>
+          )}
+          {formLoad === 'ready' && !create.releasedReceivable && formDescription && <p className="lead">{formDescription}</p>}
+          {formLoad === 'loading' && <Skeleton rows={5} />}
+          {formLoad === 'error' && (
+            <div className="form-load-error">
+              <p>{t('common.loadFailed')}</p>
+              <button type="button" className="ghost-btn" onClick={() => { setFormLoad('loading'); setCreate({ ...create }); }}>
+                {t('common.retry')}
+              </button>
+            </div>
+          )}
+          {formLoad === 'ready' && <form onSubmit={(event) => void saveForm(event)}>
             <div className="form-scroll" ref={formScrollRef}>
               <div className="form-grid">
               {visibleFormSections.map((section) => (
                 <React.Fragment key={section.title}>
                   {section.title === 'Detail opsional' && transactionDetailsToggle}
                   <fieldset className="form-section">
-                  <legend>{section.title}</legend>
+                  <legend className={HEADED_SECTIONS.has(section.title) ? undefined : 'quiet'}>{section.title}</legend>
                   <div className="form-section-fields">
                     {section.fields.map((field) => {
                       // <label> hanya sah membungkus satu kontrol form asli. Select dan
@@ -3443,7 +3565,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
                       const moneyContext = MONEY_FIELDS.has(field.key) ? moneyFieldContext(field) : null;
                       const moneyHintId = `money-hint-${create.type}-${field.key}`;
                       return (
-                <Wrapper className={`input-field${fieldDisabled ? ' disabled' : ''}`} key={field.key}>
+                <Wrapper className={`input-field${fieldDisabled ? ' disabled' : ''}`} key={field.key} data-field={field.key}>
                   {field.type !== 'checkbox' && (
                     <span id={native ? undefined : labelId}>
                       {field.labelOf ? field.labelOf(form) : field.label}
@@ -3458,40 +3580,39 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
                   ) : field.type === 'creditPaymentSummary' ? (
                     <div className={`credit-payment-summary${creditPaymentExceedsPreviousBill ? ' exceeds' : ''}`} aria-live="polite">
                       <div className="credit-payment-summary-opening">
-                        <span>Tagihan periode sebelumnya</span>
+                        <span>Tagihan</span>
                         <b>{formatIDR(previousBillAmount)}</b>
-                        <small>Nilai tetap; tidak dipengaruhi transaksi periode ini</small>
                       </div>
                       <div className="credit-payment-summary-breakdown">
                         {previousBillPayments > 0 && (
                           <div>
-                            <span>Sudah dilunasi periode ini</span>
+                            <span>Sudah Dibayar</span>
                             <b>−{formatIDR(previousBillPayments)}</b>
                           </div>
                         )}
                         <div>
-                          <span>Transfer ini</span>
+                          <span>Pembayaran Ini</span>
                           <b>−{formatIDR(creditPaymentAmount)}</b>
                         </div>
                         <div className="credit-payment-summary-result">
-                          <span>Sisa setelah pelunasan</span>
+                          <span>Sisa</span>
                           <b>{formatIDR(previousBillRemainingAfterTransfer)}</b>
                         </div>
                       </div>
                       {creditPaymentExceedsPreviousBill && (
                         <small className="credit-payment-summary-error">
-                          Nominal transfer melebihi sisa tagihan periode sebelumnya.
+                          Melebihi sisa tagihan.
                         </small>
                       )}
                       <small className="credit-payment-summary-note">
-                        Transaksi kartu periode ini tetap menjadi tagihan periode berikutnya.
+                        Belanja kartu periode ini ditagih di periode berikutnya.
                       </small>
                     </div>
                   ) : field.type === 'installmentAllocation' ? (
                     <div className="installment-allocation" aria-live="polite">
                       {creditPaymentCandidates.length === 0 ? (
                         <div className="installment-allocation-empty">
-                          Belum ada cicilan aktif pada kartu ini.
+                          Kartu ini tidak punya cicilan aktif.
                         </div>
                       ) : (
                         <>
@@ -3527,7 +3648,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
                                   </label>
                                   {isSelected && (
                                     <label className="installment-allocation-count">
-                                      <span>Bayar berapa kali</span>
+                                      <span>Bayar Berapa Kali</span>
                                       <input
                                         type="number"
                                         min={1}
@@ -3552,7 +3673,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
                             })}
                           </div>
                           <div className={`installment-allocation-total${creditPaymentAllocationTotal > toNumber(form.amount) ? ' exceeds' : ''}`}>
-                            <span>Total dialokasikan ke cicilan</span>
+                            <span>Untuk Cicilan</span>
                             <b>{formatIDR(creditPaymentAllocationTotal)}</b>
                           </div>
                         </>
@@ -3632,7 +3753,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
                         </div>
                         {isDetail && givingCategoryIsComplete(form) && (
                           <p className="giving-choice-result" role="status">
-                            Kategori transaksi: Giving › {branch} › {GIVING_LABELS_ID[form.categoryDetail] ?? form.categoryDetail}
+                            Giving › {branch} › {GIVING_LABELS_ID[form.categoryDetail] ?? form.categoryDetail}
                           </p>
                         )}
                       </div>
@@ -3873,17 +3994,17 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
             <div className="form-actions">
               <button className="cta" disabled={saving || !formIsValid}>
                 {saving
-                  ? 'Menyimpan...'
+                  ? 'Menyimpan'
                   : create.type === 'sisihkan'
                     ? 'Sisihkan'
                     : create.type === 'ambil'
                       ? 'Tarik'
                       : create.isEdit
-                        ? 'Simpan perubahan'
-                        : `Simpan ${currentConfig.title}`}
+                        ? 'Simpan Perubahan'
+                        : 'Simpan'}
               </button>
             </div>
-          </form>
+          </form>}
         </section>
 
         <div className={`toast${toast ? ' show' : ''}`}>{toast}</div>

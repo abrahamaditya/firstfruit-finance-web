@@ -71,6 +71,8 @@ next-env.d.ts
 !/supabase/migrations/202612270078_convert_expense_to_receivable.sql
 !/supabase/migrations/202612270079_delete_linked_transactions.sql
 !/supabase/migrations/202612270080_add_family_debt_category.sql
+!/supabase/migrations/202612270081_notify_reminder_once.sql
+!/supabase/migrations/202612270082_delete_receivable_keep_transaction.sql
 !/supabase/tests/
 /supabase/tests/*
 !/supabase/tests/database/
@@ -82,6 +84,8 @@ next-env.d.ts
 !/supabase/tests/database/012_credit_card_cash_advance.test.sql
 !/supabase/tests/database/013_edit_linked_transactions.test.sql
 !/supabase/tests/database/014_delete_linked_transactions.test.sql
+!/supabase/tests/database/015_notify_once.test.sql
+!/supabase/tests/database/016_delete_receivable.test.sql
 
 # Local database dumps and exports
 *.dump

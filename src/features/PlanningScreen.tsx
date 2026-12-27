@@ -91,7 +91,7 @@ export default function PlanningScreen() {
           <div>
             <span>{t('home.safeToSpend')}</span>
             <b className={freeCash >= 0 ? 'positive' : 'negative'}>{moneySigned0(freeCash)}</b>
-            <p>{t('planning.freeCashLead')}</p>
+            <p>{t(freeCash >= 0 ? 'planning.freeCashLead' : 'planning.freeCashShort')}</p>
           </div>
           <span className="financial-condition-status">
             {t(freeCash >= 0 ? 'planning.conditionSafe' : 'planning.conditionDeficit')}
@@ -105,23 +105,10 @@ export default function PlanningScreen() {
           <div><span>{t('home.budgetLeft')}</span><b>−{money0(context.budgetRemaining)}</b></div>
         </div>
 
-        <div className="financial-condition-equation">
-          <span>{t('planning.formula')}</span>
-          <b>
-            {money0(context.cashBalance)} − {money0(context.cardBill)} − {money0(context.reserved)} − {money0(context.budgetRemaining)} = <em>{moneySigned0(freeCash)}</em>
-          </b>
-        </div>
-
-        <div className={`financial-condition-note${freeCash >= 0 ? ' ok' : ' warn'}`}>
-          <Info />
-          <span>
-            {t('planning.capacityLine', {
-              income: money0(context.monthlyIncome),
-              budget: money0(context.allocatedTotal),
-              installments: money0(context.installmentMonthly),
-              capacity: money0(capacity),
-            })}
-          </span>
+        <div className={`financial-condition-note${capacity > 0 ? ' ok' : ' warn'}`}>
+          <b>{t('planning.capacityLine')}</b>
+          <strong>{money0(capacity)}</strong>
+          <small>{t('planning.capacityHow')}</small>
         </div>
       </div>
 

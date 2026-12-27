@@ -6,6 +6,11 @@ import { Warn, Clock, Plus } from '../components/ui/icons';
 
 const color: Record<string, string> = { 'Netflix Premium': '#e50914', 'Spotify Premium': '#1db954', 'Membership Gym': '#7c5cff', 'iCloud+ 200GB': '#0071e3', 'Domain & Hosting': '#2F4858' };
 
+const CYCLE_LABEL = {
+  weekly: 'subs.cycle.weekly', monthly: 'subs.cycle.monthly',
+  quarterly: 'subs.cycle.quarterly', yearly: 'subs.cycle.yearly', custom: 'subs.cycle.custom',
+} as const;
+
 export default function SubscriptionsScreen() {
   const ui = useUI();
   const money = useMoney();
@@ -15,6 +20,9 @@ export default function SubscriptionsScreen() {
   const locale = ui.prefs.language === 'EN' ? 'en-US' : 'id-ID';
   const fmtDate = (iso?: string | null) =>
     iso ? new Date(iso).toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+  // Tahunnya tidak perlu: jaraknya sudah disebut dalam hari.
+  const fmtDay = (iso: string) => new Date(iso).toLocaleDateString(locale, { day: 'numeric', month: 'short' });
+  const fmtEnd = (iso: string) => new Date(iso).getFullYear() === new Date().getFullYear() ? fmtDay(iso) : fmtDate(iso);
   const [filter, setFilter] = useState<'all' | 'soon' | 'yearly'>('all');
   const active = subs.filter(s => s.status === 'active');
   const billingSoon = active.filter(s => s.reminderDue);
@@ -52,17 +60,19 @@ export default function SubscriptionsScreen() {
         ))}
       </div>
       {visible.map(s => (
-        <div className="row sub" key={s.id} onClick={() => ui.openItem(s.name, 'subscription', s.id)}>
+        <div className="row stacked sub" key={s.id} onClick={() => ui.openItem(s.name, 'subscription', s.id)}>
           <div className="lg" style={{ background: color[s.name] || '#444' }}>{s.name[0]}</div>
           <div className="mid">
             <div className="t1">{s.name}</div>
             <div className="t2">
               {s.endDate
-                ? <><span className="dot-end" />{t('subs.endingIn', { n: s.daysToEnd ?? 0 })} · {fmtDate(s.endDate)}</>
-                : t('subs.monthlyBilledIn', { n: s.daysToBilling })}
+                ? <><span className="dot-end" />{t((s.daysToEnd ?? 0) < 0 ? 'subs.ended' : 'subs.endsOn', { date: fmtEnd(s.endDate) })}</>
+                : <>{t('subs.nextBill', { date: fmtDay(s.nextBillingDate) })} · {s.daysToBilling < 0
+                  ? t('subs.billPast')
+                  : s.daysToBilling === 0 ? t('subs.billToday') : t('subs.billIn', { n: s.daysToBilling })}</>}
             </div>
           </div>
-          <div className="r"><div className="val">{money.fmt(s.amount)}</div><div className="subt">{t('subs.nextBill')} {fmtDate(s.nextBillingDate)}</div></div>
+          <div className="r"><div className="val">{money.fmt(s.amount)}<small>{t(CYCLE_LABEL[s.cycle])}</small></div></div>
         </div>
       ))}
       {visible.length === 0 && <div className="empty-state"><Clock /><b>{t('subs.emptyTitle')}</b><span>{t('subs.emptyBody')}</span></div>}

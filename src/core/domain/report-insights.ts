@@ -73,6 +73,8 @@ export function categoryTree(transactions: Transaction[], uncategorized: string)
  */
 const HABITUAL_EXCEPTIONS = new Set([
   'makanan & minuman', 'food', 'dining out',
+  'transport', 'maintenance & services',
+  // Nama lama biaya motor, sebelum semuanya digabung ke Transport.
   'bensin', 'servis & sparepart', 'cuci kendaraan',
 ]);
 
@@ -90,7 +92,7 @@ const GIFT_LABELS = new Set([
  * oleh perilaku. Satu pembayaran sewa yang kebetulan jatuh hari Selasa akan membuat Selasa
  * tampak sebagai hari paling boros sepanjang periode, padahal tidak ada kebiasaan apa pun
  * di sana. Kecualinya adalah belanja yang tetap mengikuti ritme harian walau dianggarkan:
- * makanan & minuman, serta biaya motor (bensin, servis, cuci).
+ * makanan & minuman, transport, serta perawatan barang.
  */
 export const isHabitualExpense = (transaction: Pick<Transaction, 'labels' | 'type' | 'budgetId' | 'isReceivable' | 'owedAmount'>) => {
   // Piutang adalah uang yang akan kembali dan bukan konsumsi pribadi. Begitu pula
@@ -106,6 +108,25 @@ export const isHabitualExpense = (transaction: Pick<Transaction, 'labels' | 'typ
   return path
     .some(segment => HABITUAL_EXCEPTIONS.has(segment.trim().toLowerCase()));
 };
+
+/**
+ * Memisahkan belanja rutin dari pembelian besar yang jarang terjadi.
+ *
+ * Satu barang seharga jutaan rupiah cukup untuk menjadikan harinya "paling boros" padahal
+ * tidak ada kebiasaan di sana. Batasnya kuartil atas + 3 × jarak antarkuartil: ukuran baku
+ * untuk pencilan jauh, dan tidak ikut bergeser oleh pembelian besar itu sendiri. Di bawah
+ * delapan transaksi, sebarannya belum cukup untuk menyebut sesuatu tidak biasa.
+ */
+export function splitLargePurchases(transactions: Transaction[]) {
+  if (transactions.length < 8) return { regular: transactions, large: [] as Transaction[] };
+  const amounts = transactions.map((transaction) => transaction.amount).sort((a, b) => a - b);
+  const quantile = (share: number) => amounts[Math.floor(share * (amounts.length - 1))];
+  const limit = quantile(0.75) + 3 * (quantile(0.75) - quantile(0.25));
+  return {
+    regular: transactions.filter((transaction) => transaction.amount <= limit),
+    large: transactions.filter((transaction) => transaction.amount > limit),
+  };
+}
 
 export interface WeekdayStat {
   /** 0 = Minggu, mengikuti Date#getDay. */
@@ -249,3 +270,65 @@ export function runwayDays(liquidity: number, dailyBurn: number) {
 
 export const daysBetween = (from: Date, to: Date) =>
   Math.max(1, Math.round((to.getTime() - from.getTime()) / DAY_MS) + 1);
+
+/** Rentang tanggal inklusif di kedua ujungnya. */
+export interface DateSpan { from: Date; to: Date }
+
+const atMidnight = (value: Date | string) => {
+  const date = new Date(value);
+  date.setHours(0, 0, 0, 0);
+  return date;
+};
+
+const shiftDays = (date: Date, days: number) =>
+  new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+
+const shiftMonths = (date: Date, months: number) => {
+  const lastDay = new Date(date.getFullYear(), date.getMonth() + months + 1, 0).getDate();
+  return new Date(date.getFullYear(), date.getMonth() + months, Math.min(date.getDate(), lastDay));
+};
+
+/** Hari pertama yang punya catatan. Sebelum hari ini tidak ada data, bukan "tidak belanja". */
+export function firstRecordedDay(transactions: Transaction[]): Date | null {
+  let first: Date | null = null;
+  transactions.forEach((transaction) => {
+    if (transaction.adjustment) return;
+    const day = atMidnight(transaction.date);
+    if (!first || day < first) first = day;
+  });
+  return first;
+}
+
+/**
+ * Rentang pembanding untuk laporan.
+ *
+ * - Periode berjalan dibandingkan dengan jumlah hari yang sama sejak awal periode
+ *   sebelumnya. Hari ke-2 dibandingkan dengan hari ke-2, sehingga gajian yang jatuh di
+ *   ujung periode lalu tidak masuk hitungan.
+ * - Rentang bulanan digeser sejumlah bulan yang sama.
+ * - Selain itu dipakai rentang sepanjang sama yang tepat mendahuluinya.
+ *
+ * Null bila catatannya belum ada sejak awal rentang pembanding: angka yang terpotong
+ * membuat semua hal terlihat naik.
+ */
+export function comparisonSpan(
+  span: DateSpan,
+  basis: { previousPeriod?: { start: string; end: string } | null } | { months: number } | null,
+  firstDay: Date | null,
+): DateSpan | null {
+  if (!firstDay) return null;
+  const days = Math.round((atMidnight(span.to).getTime() - atMidnight(span.from).getTime()) / DAY_MS);
+  let previous: DateSpan;
+  if (basis && 'months' in basis) {
+    previous = { from: shiftMonths(span.from, -basis.months), to: shiftMonths(span.to, -basis.months) };
+  } else if (basis) {
+    if (!basis.previousPeriod) return null;
+    const from = atMidnight(basis.previousPeriod.start);
+    const end = atMidnight(basis.previousPeriod.end);
+    const to = shiftDays(from, days);
+    previous = { from, to: to < end ? to : end };
+  } else {
+    previous = { from: shiftDays(span.from, -(days + 1)), to: shiftDays(span.from, -1) };
+  }
+  return firstDay <= previous.from ? previous : null;
+}

@@ -1,10 +1,11 @@
 // ===== Money formatting (IDR) =====
-export const formatIDR = (n: number): string => 'Rp ' + Math.round(Math.abs(n)).toLocaleString('id-ID');
+// Spasi tak putus, supaya "Rp" dan angkanya tidak terpisah baris.
+export const formatIDR = (n: number): string => 'Rp\u00A0' + Math.round(Math.abs(n)).toLocaleString('id-ID');
 export const formatSigned = (n: number): string => (n < 0 ? '−' : n > 0 ? '+' : '') + formatIDR(n);
 export const formatCompact = (n: number): string => {
   const a = Math.abs(n);
-  if (a >= 1_000_000_000) return 'Rp ' + (n / 1_000_000_000).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + ' M';
-  if (a >= 1_000_000) return 'Rp ' + (n / 1_000_000).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + ' jt';
+  if (a >= 1_000_000_000) return 'Rp\u00A0' + (n / 1_000_000_000).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + '\u00A0M';
+  if (a >= 1_000_000) return 'Rp\u00A0' + (n / 1_000_000).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + '\u00A0jt';
   return formatIDR(n);
 };
 

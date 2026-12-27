@@ -2,6 +2,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useUI, useMoney, useT } from '../components/AppShell';
 import { useDashboard, usePeriodTransactions, useWallets, useSavings } from '../application/hooks';
+import { CardBillParts } from '../components/ui/CardBillParts';
 import { ArrowLeft, CardChip, ChevronR, Down, Eye, EyeOff, Info, ListIcon, Pencil, Plus, TransferCard, Up, WalletIcon } from '../components/ui/icons';
 import { useRepositories } from '../infrastructure/RepositoryProvider';
 import type { Transaction, Wallet } from '../core/domain/types';
@@ -221,12 +222,6 @@ export default function WalletsScreen() {
       setBillingBacklog(false);
     }
   };
-  const cardBillParts = (card: { previousDue: number; spending: number; cashAdvance: number; installmentDue: number }) => [
-    card.previousDue > 0 && t('home.cardBillPrevious', { amount: money.fmtCompact(card.previousDue) }),
-    card.spending > 0 && t('home.cardBillSpending', { amount: money.fmtCompact(card.spending) }),
-    card.cashAdvance > 0 && t('home.cardBillCashAdvance', { amount: money.fmtCompact(card.cashAdvance) }),
-    card.installmentDue > 0 && t('home.cardBillInstallments', { amount: money.fmtCompact(card.installmentDue) }),
-  ].filter(Boolean).join(' · ') || t('wallets.cardBillEmpty');
   const creditAvailableForCard = (wallet: typeof cards[number]) =>
     wallet.kind === 'credit' ? positionOf(wallet.id)?.available ?? 0 : wallet.balance;
   const receivedPeriod = current ? periodTransactions
@@ -297,29 +292,29 @@ export default function WalletsScreen() {
   const walletTypeLabel = (wallet?: Wallet) => {
     if (!wallet) return 'Dompet diarsipkan';
     const medium = mediumOf(wallet);
-    if (medium === 'credit') return 'Kartu Kredit';
+    if (medium === 'credit') return 'Kartu kredit';
     if (medium === 'ewallet') return 'E-Wallet';
-    if (medium === 'cash') return 'Uang Tunai';
-    return 'Kartu Debit';
+    if (medium === 'cash') return 'Tunai';
+    return 'Kartu debit';
   };
 
   if (isArchive) {
     return (
       <div className="archive-wallet-view">
         <div className="archive-wallet-hero">
-          <span>Aktivitas Dompet</span>
+          <span>Semua Dompet</span>
           <strong>{periodName}</strong>
           <small>{periodRange}</small>
         </div>
         <div className="wallet-insight-grid archive-wallet-metrics">
-          <div><span>Dana Masuk</span><b className="in">{money.fmt(archiveIncoming)}</b></div>
-          <div><span>Dana Keluar</span><b className="out">{money.fmt(archiveOutgoing)}</b></div>
-          <div><span>Arus Bersih</span><b className={archiveNet < 0 ? 'out' : 'in'}>{money.fmtSigned(archiveNet)}</b></div>
+          <div><span>Masuk</span><b className="in">{money.fmt(archiveIncoming)}</b></div>
+          <div><span>Keluar</span><b className="out">{money.fmt(archiveOutgoing)}</b></div>
+          <div><span>Selisih</span><b className={archiveNet < 0 ? 'out' : 'in'}>{money.fmtSigned(archiveNet)}</b></div>
         </div>
         <p className="archive-wallet-note">
-          Arsip menampilkan arus transaksi per dompet. Saldo historis tidak ditampilkan karena belum ada snapshot saldo per dompet.
+          Saldo lama tiap dompet tidak tersimpan, jadi yang tampil hanya uang masuk dan keluar.
         </p>
-        <div className="sec"><span className="t">Dompet yang digunakan</span><button className="addg" onClick={() => ui.go('tx')}>{t('tab.tx.title')}<ChevronR /></button></div>
+        <div className="sec"><span className="t">Dompet yang Dipakai</span><button className="addg" onClick={() => ui.go('tx')}>{t('tab.tx.title')}<ChevronR /></button></div>
         {archivedWallets.map((entry) => {
           const net = entry.incoming - entry.outgoing;
           const wallet = entry.wallet;
@@ -329,7 +324,7 @@ export default function WalletsScreen() {
                 ? walletListIcon(wallet, walletProductInitial(wallet), walletProduct(mediumOf(wallet), wallet.bank)?.color || '#444')
                 : <div className="lg archive-wallet-generic"><WalletIcon /></div>}
               <div className="mid">
-                <div className="t1">{wallet?.name ?? 'Dompet tidak aktif'}</div>
+                <div className="t1">{wallet?.name ?? 'Sudah diarsipkan'}</div>
                 <div className="t2">{walletTypeLabel(wallet)} · {entry.transactionCount} transaksi</div>
               </div>
               <div className="r archive-wallet-flow">
@@ -339,7 +334,7 @@ export default function WalletsScreen() {
             </div>
           );
         })}
-        {archivedWallets.length === 0 && <div className="saving-empty">Tidak ada aktivitas dompet pada periode ini.</div>}
+        {archivedWallets.length === 0 && <div className="saving-empty">Tidak ada transaksi di periode ini.</div>}
       </div>
     );
   }
@@ -377,8 +372,8 @@ export default function WalletsScreen() {
           <button
             type="button"
             className={reorderMode ? 'active' : ''}
-            title={reorderMode ? 'Selesai mengatur urutan' : 'Atur urutan kartu'}
-            aria-label={reorderMode ? 'Selesai mengatur urutan' : 'Atur urutan kartu'}
+            title={reorderMode ? 'Selesai' : 'Atur urutan'}
+            aria-label={reorderMode ? 'Selesai' : 'Atur urutan'}
             onClick={() => setReorderMode((value) => !value)}
           >
             <ListIcon />
@@ -465,19 +460,13 @@ export default function WalletsScreen() {
                 </div>
                 <div className="pn">{cardSubtitle(w)}</div>
                 <div className="pbal">
-                  <span>{mediumOf(w) === 'credit' ? 'Sisa Limit' : t('wallets.balance')}</span>
+                  <span>{mediumOf(w) === 'credit' ? t('wallets.cardAvailable') : t('wallets.balance')}</span>
                   <b>{hidden ? '••••••' : money.fmt(creditAvailableForCard(w))}</b>
                 </div>
                 <div className="pf">
                   <span className="pname">{ui.prefs.name.toUpperCase()}</span>
                   {networkLogo && (
-                    <span className="pbrand">
-                      <img
-                        className="pbrand-network"
-                        src={networkLogo}
-                        alt={w.cardNetwork?.toUpperCase()}
-                      />
-                    </span>
+                    <img className="pbrand-network" src={networkLogo} alt={w.cardNetwork?.toUpperCase()} />
                   )}
                 </div>
               </div>
@@ -503,7 +492,7 @@ export default function WalletsScreen() {
         <div className="wallet-focus">
           <div className="wallet-focus-head">
             <div>
-              <span>Ringkasan dompet</span>
+              <span>Ringkasan Dompet</span>
               <strong>{current.name}</strong>
               <div className="wallet-meta">
                 {current.bank && <span>{current.bank}</span>}
@@ -520,17 +509,18 @@ export default function WalletsScreen() {
               <div>
                 <span>{t('home.cardBill')}</span>
                 <b className="out">{money.fmt(currentCard?.bill ?? 0)}</b>
-                <small>{currentCard ? cardBillParts(currentCard) : ''}</small>
+                {(currentCard?.bill ?? 0) > 0
+                  ? <CardBillParts card={currentCard!} />
+                  : <small>{t('wallets.cardBillEmpty')}</small>}
               </div>
               <div>
                 <span>{t('wallets.cardAvailable')}</span>
                 <b>{money.fmt(currentCard?.available ?? 0)}</b>
-                <small>{t('wallets.cardDebtOfLimit', {
-                  debt: money.fmtCompact(currentCard?.debt ?? 0),
-                  limit: money.fmtCompact(currentCard?.limit ?? 0),
-                })}{currentCard?.installmentUnbilled
-                  ? ` · ${t('wallets.cardUnbilled', { amount: money.fmtCompact(currentCard.installmentUnbilled) })}`
-                  : ''}</small>
+                <small className="kv"><i>{t('wallets.cardLimit')}</i><em>{money.fmtCompact(currentCard?.limit ?? 0)}</em></small>
+                <small className="kv"><i>{t('wallets.cardDebt')}</i><em>{money.fmtCompact(currentCard?.debt ?? 0)}</em></small>
+                {(currentCard?.installmentUnbilled ?? 0) > 0 && (
+                  <small className="kv"><i>{t('wallets.cardUnbilled')}</i><em>{money.fmtCompact(currentCard!.installmentUnbilled)}</em></small>
+                )}
               </div>
             </> : <>
               <div><span>{t('wallets.balance')}</span><b>{money.fmt(current.balance)}</b><small>{t('wallets.balanceNote')}</small></div>
@@ -539,17 +529,12 @@ export default function WalletsScreen() {
           </div>
 
           {backlog && (
-            <div className="note wallet-backlog">
-              <Info />
-              <span>
-                {t('wallets.backlogNote', {
-                  amount: money.fmt(backlog.total),
-                  periods: backlog.charges.map((charge) => charge.period.alias).join(', '),
-                })}
-                <button type="button" className="addg" disabled={billingBacklog} onClick={() => void billBacklog()}>
-                  {t('wallets.backlogAction')}
-                </button>
-              </span>
+            <div className="wallet-backlog">
+              <div><b>{t('wallets.backlogRow')}</b><b>{money.fmt(backlog.total)}</b></div>
+              <small>{t('wallets.backlogNote')}</small>
+              <button type="button" className="addg" disabled={billingBacklog} onClick={() => void billBacklog()}>
+                {t('wallets.backlogAction')}
+              </button>
             </div>
           )}
 
@@ -598,7 +583,7 @@ export default function WalletsScreen() {
                 const pct = saving.target ? Math.min(100, Math.round((saving.balance / saving.target) * 100)) : null;
                 return (
                   <div className="plan" key={saving.id} onClick={() => ui.openItem(saving.name, 'tabungan', saving.id)}>
-                    <div className="ph"><div><div className="pt">{saving.emoji ? `${saving.emoji} ` : ''}{saving.name}</div><div className="pmeta">Disimpan dari {current.name} · {savingOwnershipLabel(saving.ownership)}</div></div>{pct !== null && <span className="pstatus active">{pct}%</span>}</div>
+                    <div className="ph"><div><div className="pt">{saving.emoji ? `${saving.emoji} ` : ''}{saving.name}</div><div className="pmeta">{savingOwnershipLabel(saving.ownership)}</div></div>{pct !== null && <span className="pstatus active">{pct}%</span>}</div>
                     <div className="ptg">{money.fmt(saving.balance)}{saving.target && <small> · target {money.fmtCompact(saving.target)}</small>}</div>
                     {pct !== null && <div className="pbar"><i style={{ width: `${pct}%` }} /></div>}
                   </div>
@@ -611,7 +596,7 @@ export default function WalletsScreen() {
           {selectedTransactions.slice(0, 6).map((transaction) => {
             const signedAmount = transactionAmount(transaction);
             return (
-              <div className="row wallet-activity" key={transaction.id} onClick={() => ui.openItem(transactionTitle(transaction), transaction.type === 'transfer' ? 'transfer' : 'transaksi', transaction.id)}>
+              <div className="row stacked" key={transaction.id} onClick={() => ui.openItem(transactionTitle(transaction), transaction.type === 'transfer' ? 'transfer' : 'transaksi', transaction.id)}>
                 <div className={`ic ${signedAmount > 0 ? 'in' : signedAmount < 0 ? 'out' : ''}`}>
                   {transaction.type === 'transfer' ? <TransferCard /> : signedAmount > 0 ? <Down /> : <Up />}
                 </div>
@@ -633,36 +618,14 @@ export default function WalletsScreen() {
         </div>
       ) : (
       <>
-      <div className="all-wallet-insights">
-        <div className="wallet-net-card">
-          <span>{t('wallets.netLiquidity')}</span>
-          <b className={totalLiquidity < 0 ? 'out' : undefined}>{summaryAmount(totalLiquidity)}</b>
-          <div className="wallet-net-formula">
-            <span><small>{t('home.assets')}</small><strong>{summaryAmount(totalDebit)}</strong></span>
-            <i aria-hidden="true">−</i>
-            <span><small>{t('wallets.cardDebt')}</small><strong>{summaryAmount(totalCredit)}</strong></span>
-          </div>
-        </div>
-        <div className="wallet-breakdown-grid">
-          <div>
-            <span>{t('wallets.freeFunds')}</span>
-            <b>{summaryAmount(availableDebit)}</b>
-            <small>{t('wallets.freeFundsNote')}</small>
-          </div>
-          <div>
-            <span>{t('home.savings')}</span>
-            <b>{summaryAmount(totalReserved)}</b>
-            <small>{t('wallets.savingsNote')}</small>
-          </div>
-          <div>
-            <span>{t('wallets.cardDebt')}</span>
-            <b className="out">{summaryAmount(totalCredit)}</b>
-            <small>{t('wallets.cardDebtNote', {
-              bill: hidden ? '••••' : money.fmtCompact(dashboard.card.bill),
-              unbilled: hidden ? '••••' : money.fmtCompact(dashboard.card.installmentUnbilled),
-            })}</small>
-          </div>
-        </div>
+      {/* Saldo bersih, dana bebas, dan utang sudah di kartu ringkasan; di sini asal angkanya. */}
+      <div className="calc-breakdown wallet-breakdown">
+        <div><span>{t('home.assets')}</span><b>{summaryAmount(totalDebit)}</b></div>
+        <div><span>{t('home.savings')}</span><b>−{summaryAmount(totalReserved)}</b></div>
+        <div className="total"><span>{t('wallets.freeFunds')}</span><b>{summaryAmount(availableDebit)}</b></div>
+        <div><span>{t('home.cardBill')}</span><b>{summaryAmount(dashboard.card.bill)}</b></div>
+        <div><span>{t('reports.creditUnbilled')}</span><b>{summaryAmount(dashboard.card.installmentUnbilled)}</b></div>
+        <div className="total"><span>{t('wallets.cardDebt')}</span><b className="out">{summaryAmount(totalCredit)}</b></div>
       </div>
 
       <div className="sec"><span className="t">{t('wallets.liquidityDebit')}</span><button className="addg" onClick={() => ui.openCreate('wallet')}><Plus />{t('common.add')}</button></div>
@@ -691,8 +654,7 @@ export default function WalletsScreen() {
               <div className="val">{money.fmt(w.balance)}</div>
               {reserved > 0 && (
                 <>
-                  <div className="subt">{t('wallets.afterSavings')}: {money.fmt(w.balance - reserved)}</div>
-                  <div className="subt">{money.fmt(reserved)} {t('wallets.reservedTag')}</div>
+                  <div className="subt">{t('wallets.freeFunds')} {money.fmt(w.balance - reserved)}</div>
                 </>
               )}
             </div>
@@ -737,14 +699,15 @@ export default function WalletsScreen() {
               walletProductInitial(w) || 'CC',
               walletProduct(mediumOf(w), w.bank)?.color || '#2F4858',
             )}
-            <div className="mid"><div className="t1">{w.name}</div><div className="t2">•••• {w.last4}</div></div>
+            <div className="mid"><div className="t1">{w.name}</div><div className="t2">
+              •••• {w.last4}
+              {dashboard.uncarried.some((entry) => entry.wallet.id === w.id) && (
+                <span className="chip">{t('wallets.cardUnbilled')}</span>
+              )}
+            </div></div>
             <div className="r">
               <div className="val out">−{money.fmt(position?.debt ?? 0)}</div>
               <div className="subt">{t('wallets.cardRowBill', { amount: money.fmtCompact(position?.bill ?? 0) })}</div>
-              <div className="subt">{t('wallets.cardAvailable')} {money.fmtCompact(position?.available ?? 0)}</div>
-              {dashboard.uncarried.some((entry) => entry.wallet.id === w.id) && (
-                <div className="subt out">{t('wallets.backlogRow')}</div>
-              )}
             </div>
           </div>
         );

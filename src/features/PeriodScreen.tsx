@@ -168,7 +168,6 @@ export default function PeriodScreen() {
         <div className={`metric-card m-net${report.net < 0 ? ' negative-net' : ''}`}>
           <span>{t('reports.realNet')}</span>
           <b>{money.fmtCompactSigned(report.net)}</b>
-          <small>{t('reports.actualIncomeMinusExpense')}</small>
         </div>
         <div className="metric-card">
           <span>{t('budget.transaction')}</span>
@@ -207,7 +206,9 @@ export default function PeriodScreen() {
           <div className="cb" key={budget.id}>
             <div className="crow">
               <span className="cn">{budget.category}</span>
-              <span className="cv2">{money.fmt(budget.spent)} / {money.fmt(budget.allocated)}</span>
+              <span className={`cv2${budget.over ? ' out' : ''}`}>
+                {t(budget.over ? 'reports.budgetOver' : 'reports.budgetLeft', { amount: money.fmt(Math.abs(budget.remaining)) })}
+              </span>
             </div>
             <div className="cbar">
               <i
@@ -216,9 +217,7 @@ export default function PeriodScreen() {
               />
             </div>
             <div className="cshare">
-              {budget.over
-                ? `${money.fmt(-budget.remaining)} ${t('budget.deficit')}`
-                : `${money.fmt(budget.remaining)} ${t('budget.leftSuffix')}`}
+              {t('budget.spentOf', { spent: money.fmt(budget.spent), allocated: money.fmt(budget.allocated) })}
             </div>
             <button
               type="button"
@@ -255,7 +254,7 @@ export default function PeriodScreen() {
         })}
       </div>
 
-      <div className="sec"><span className="t">{t('reports.topCategories')}</span></div>
+      <div className="sec"><span className="t">{t('reports.sectorBreakdown')}</span></div>
       <div className="cat-card">
         {report.categories.length === 0 && <div className="saving-empty">{t('reports.noData')}</div>}
         {report.categories.map((category) => {
@@ -271,7 +270,7 @@ export default function PeriodScreen() {
             </div>
             <div className="cbar"><i style={{ width: `${(category.total / categoryMax) * 100}%` }} /></div>
             <div className="cshare">
-              {report.expense ? Math.round((category.total / report.expense) * 100) : 0}% {t('reports.ofSpending')}
+              {report.expense ? Math.round((category.total / report.expense) * 100) : 0}%
             </div>
             <button
               type="button"
@@ -330,7 +329,7 @@ export default function PeriodScreen() {
                 <div>
                   <span className="step-number"><Check /></span>
                   <p><b>{t('closing.lockAll')}</b><small>{t('closing.lockAllDesc')}</small></p>
-                  <strong>{report.txCount} {t('reports.txCount')}</strong>
+                  <strong>{t('reports.txTotal', { count: report.txCount })}</strong>
                 </div>
                 <div>
                   <span className="step-number"><Check /></span>

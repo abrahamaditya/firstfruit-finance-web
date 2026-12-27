@@ -82,3 +82,35 @@ test('pola antarperiode memakai arus kas riil dan mengabaikan periode aktif', ()
   assert.equal(rows[0].expensePerDay, 4_000);
   assert.equal(rows[0].categories.get('Kebutuhan'), 120_000);
 });
+
+test('setoran tabungan lewat transfer dihitung sebagai anggaran yang sudah terpakai', () => {
+  const august = period('Agustus', '2026-08-01', '2026-08-30');
+  const september = period('September', '2026-09-01', '2026-09-30', 'open');
+  const transfer = { type: 'transfer' };
+  const result = forecastBudgetRealization(
+    september, new Date('2026-09-02T12:00:00'),
+    [budget('sep', september.id, 500_000)], [august, september],
+    [budget('aug', august.id, 500_000)], [
+      expense('augTx', '2026-08-25', 'aug', 500_000, transfer),
+      expense('sepTx', '2026-09-01', 'sep', 500_000, transfer),
+    ],
+  );
+  assert.equal(result.total, 500_000);
+});
+
+test('biaya sekali bayar yang dibayar lebih awal tidak diperkirakan datang lagi', () => {
+  const august = period('Agustus', '2026-08-01', '2026-08-30');
+  const september = period('September', '2026-09-01', '2026-09-30', 'open');
+  const forecast = (spent) => forecastBudgetRealization(
+    september, new Date('2026-09-03T12:00:00'),
+    [budget('sep', september.id, spent, 400_000)], [august, september],
+    [budget('aug', august.id, 400_000)], [
+      expense('augTx', '2026-08-28', 'aug', 400_000),
+      ...(spent ? [expense('sepTx', '2026-09-02', 'sep', spent)] : []),
+    ],
+  ).total;
+  assert.equal(forecast(400_000), 400_000);
+  assert.equal(forecast(450_000), 450_000);
+  // Yang belum dibayar tetap diperkirakan akan datang.
+  assert.equal(forecast(0), 400_000);
+});

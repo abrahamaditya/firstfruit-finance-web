@@ -4,7 +4,8 @@ import { useUI, useMoney, useT, HOME_SHORTCUTS } from '../components/AppShell';
 import { useActivePeriodTransactions, useDashboard, useSubscriptions, useReminders, useSavings, useInstallments, useTransactions } from '../application/hooks';
 import { addDays, billingDatesInRange, dayKey, monthGrid, startOfDay } from '../core/domain/calendar';
 import { Up, Down, TransferCard, Plus, Eye, Gauge, Calendar, ChevronR } from '../components/ui/icons';
-import { walletBrandLogo, walletProductInitial } from '../core/wallet-branding';
+import { CardBillParts } from '../components/ui/CardBillParts';
+import { walletBrandLogo, walletProductInitial, walletShortNames } from '../core/wallet-branding';
 import { actualExpenseAmount, isActualIncome, netWorthDirection } from '../core/domain/calculations';
 import { categoryTone } from '../core/domain/categories';
 import { installmentSchedule } from '../core/domain/installment-schedule';
@@ -344,6 +345,7 @@ export default function HomeScreen() {
     ? [primaryDebit, ...debitWallets.filter((wallet) => wallet.id !== primaryDebit.id), ...creditWallets]
     : creditWallets;
   const walletOrderRank = new Map(ui.prefs.walletOrder.map((id, index) => [id, index]));
+  const shortNames = walletShortNames(d.wallets);
   const walletBalances = [...defaultWalletOrder].sort((a, b) => {
     const aRank = walletOrderRank.get(a.id);
     const bRank = walletOrderRank.get(b.id);
@@ -363,7 +365,7 @@ export default function HomeScreen() {
           ? '••••'
           : money.fmt(displayBalance);
         const walletLabel = wallet.kind === 'credit'
-          ? tr('home.cardAvailable', { name: wallet.name })
+          ? tr('home.cardAvailable', { name: shortNames.get(wallet.id) ?? wallet.name })
           : wallet.name;
         return (
           <span
@@ -394,13 +396,6 @@ export default function HomeScreen() {
   };
   const moneyOrHidden = (value: number, compact = false) =>
     hidden ? '••••••' : compact ? money.fmtCompactSigned(value) : money.fmtSigned(value);
-  // Hanya komponen yang bernilai yang disebut, supaya rinciannya tetap satu baris pendek.
-  const cardBillParts = (card: typeof d.card) => [
-    card.previousDue > 0 && tr('home.cardBillPrevious', { amount: money.fmtCompact(card.previousDue) }),
-    card.spending > 0 && tr('home.cardBillSpending', { amount: money.fmtCompact(card.spending) }),
-    card.cashAdvance > 0 && tr('home.cardBillCashAdvance', { amount: money.fmtCompact(card.cashAdvance) }),
-    card.installmentDue > 0 && tr('home.cardBillInstallments', { amount: money.fmtCompact(card.installmentDue) }),
-  ].filter(Boolean).join(' · ');
   const safeAmount = moneyOrHidden(d.safeToSpend);
   const highlights = [
     {
@@ -481,7 +476,7 @@ export default function HomeScreen() {
             <div>
               <span>{tr('home.cardBill')}</span>
               <b>{hidden ? '••••' : `${d.card.bill > 0 ? '−' : ''}${money.fmt(d.card.bill)}`}</b>
-              {d.card.bill > 0 && <small>{hidden ? '••••' : cardBillParts(d.card)}</small>}
+              {d.card.bill > 0 && <CardBillParts card={d.card} hidden={hidden} />}
             </div>
             <div>
               <span>{tr('home.savings')}</span>
@@ -538,24 +533,24 @@ export default function HomeScreen() {
         <div className="sec"><span className="t">{tr('home.recent')}</span>
           <button className="addg" onClick={() => ui.go('tx')}>{tr('common.seeAll')}</button></div>
         {recent.map(t => (
-          <div className="row" key={t.id} onClick={() => ui.openItem(transactionTitle(t), t.type === 'transfer' ? 'transfer' : 'transaksi', t.id)}>
+          <div className="row stacked" key={t.id} onClick={() => ui.openItem(transactionTitle(t), t.type === 'transfer' ? 'transfer' : 'transaksi', t.id)}>
             <div className={'ic ' + txDir(t)}>{txIcon(t)}</div>
             <div className="mid">
               <div className="t1">{transactionTitle(t)}</div>
               <div className="t2">
                 {t.adjustment ? (
                   <span className="chip">{tr('tx.adjustmentChip')}</span>
-                ) : t.type === 'income' && (
-                  <span className="chip" data-cat="income">
-                    {isActualIncome(t) ? tr('reports.actualIncome') : tr('tx.receivableIncome')}
-                  </span>
+                ) : t.type === 'income' && !isActualIncome(t) && (
+                  <span className="chip" data-cat="income">{tr('tx.receivableIncome')}</span>
                 )}
-                {(t.note ? t.labels : t.labels.slice(0, -1))
+                {/* Cukup kategori terdalam; kategori pelunasan hanya mengulang chip di atas. */}
+                {(t.type === 'income' && !isActualIncome(t) ? [] : t.note ? t.labels : t.labels.slice(0, -1))
+                  .slice(-1)
                   .map((label) => (
                     <span className="chip" data-cat={categoryTone(label)} key={label}>{label}</span>
                   ))}
                 {t.type === 'transfer' && t.savingId && (
-                  <span className="chip saving-destination">Tabungan · {savingName(t.savingId) ?? 'Tabungan'}</span>
+                  <span className="chip saving-destination">{savingName(t.savingId) ?? 'Tabungan'}</span>
                 )}
                 {dateLabel(t.date)}
               </div>

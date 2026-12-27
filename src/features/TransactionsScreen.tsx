@@ -4,7 +4,7 @@ import React, { useDeferredValue, useState } from 'react';
 import { useUI, useMoney, useT } from '../components/AppShell';
 import { usePeriodTransactions, useSavings, useWallets } from '../application/hooks';
 import { Up, Down, TransferCard, Plus, Search } from '../components/ui/icons';
-import { walletBrandLogo, walletProductInitial } from '../core/wallet-branding';
+import { walletBrandLogo, walletProductInitial, walletShortNames } from '../core/wallet-branding';
 import { GIVING_LABELS_ID, categoryPath, categoryTone } from '../core/domain/categories';
 import { isActualIncome, netWorthDirection } from '../core/domain/calculations';
 
@@ -18,6 +18,7 @@ export default function TransactionsScreen() {
   const { all: savings } = useSavings();
   const walletName = (id?: string) => wallets.find((wallet) => wallet.id === id)?.name;
   const walletById = new Map(wallets.map(wallet => [wallet.id, wallet]));
+  const shortNames = walletShortNames(wallets);
   const walletReference = (entry: typeof wallets[number]) => {
     const logo = walletBrandLogo(entry);
     return (
@@ -25,7 +26,7 @@ export default function TransactionsScreen() {
         <span className={`tx-wallet-mark${logo ? ' has-image' : ''}${entry.medium === 'cash' ? ' is-cash' : ''}`} aria-hidden="true">
           {logo ? <img src={logo} alt="" /> : walletProductInitial(entry)}
         </span>
-        <span>{entry.name}</span>
+        <span>{shortNames.get(entry.id)}</span>
       </span>
     );
   };
@@ -48,6 +49,8 @@ export default function TransactionsScreen() {
     });
     return `${diff === 0 ? tr('tx.today') + ' · ' : diff === 1 ? tr('tx.yesterday') + ' · ' : ''}${formatted}`;
   };
+  const isRepayment = (transaction: typeof data[number]) =>
+    transaction.type === 'income' && !transaction.adjustment && !isActualIncome(transaction);
   // Penyesuaian kartu kredit dibalik: saldo kartu naik berarti utang naik (keluar).
   const directionOf = (transaction: typeof data[number]) =>
     netWorthDirection(transaction, walletById.get(transaction.walletId)?.kind);
@@ -265,7 +268,7 @@ export default function TransactionsScreen() {
             );
             return (
               <div
-                className={`row transaction-row${transaction.type === 'transfer' ? ' transfer-row' : ''}`}
+                className="row stacked transaction-row"
                 key={transaction.id}
                 onClick={() =>
                   ui.openItem(
@@ -291,14 +294,15 @@ export default function TransactionsScreen() {
                   <div className="t2">
                     {transaction.adjustment ? (
                       <span className="chip">{tr('tx.adjustmentChip')}</span>
-                    ) : transaction.type === 'income' && (
-                      <span className="chip" data-cat="income">
-                        {isActualIncome(transaction) ? tr('reports.actualIncome') : tr('tx.receivableIncome')}
-                      </span>
+                    ) : isRepayment(transaction) && (
+                      <span className="chip" data-cat="income">{tr('tx.receivableIncome')}</span>
                     )}
-                    {(transaction.type === 'transfer' || transaction.note
-                      ? transaction.labels
-                      : transaction.labels.slice(0, -1))
+                    {/* Kategori pelunasan hanya mengulang chip di atas. */}
+                    {(isRepayment(transaction)
+                      ? []
+                      : transaction.type === 'transfer' || transaction.note
+                        ? transaction.labels
+                        : transaction.labels.slice(0, -1))
                       .map((label, index, labels) => (
                         <span
                           className={`chip${index < labels.length - 1 ? ' tx-category-parent' : ''}`}
@@ -311,7 +315,7 @@ export default function TransactionsScreen() {
                     {transaction.merchant && <span className="chip">📍 {transaction.merchant}</span>}
                     {transaction.type === 'transfer' && transaction.savingId && (
                       <span className="chip saving-destination">
-                        Tabungan · {savingName(transaction.savingId) ?? 'Tabungan'}
+                        {savingName(transaction.savingId) ?? 'Tabungan'}
                       </span>
                     )}
                     {transaction.installmentTenorMonths && (
@@ -320,19 +324,15 @@ export default function TransactionsScreen() {
                       </span>
                     )}
                     {transaction.nature === 'unexpected' && <span className="chip">{tr('tx.unexpected')}</span>}
+                    {/* Dompet transfer sudah disebut di judulnya. */}
+                    {transaction.type === 'transfer'
+                      ? transaction.labels.length === 0 && !transaction.savingId && (
+                        <span className="chip">{tr('tx.filterTransfer')}</span>
+                      )
+                      : sourceWallet && walletReference(sourceWallet)}
                   </div>
                 </div>
-                <div className="r tx-amount-line">
-                  {sourceWallet && (
-                    <span className="tx-wallet-label">
-                      {transaction.type === 'transfer' && destinationWallet
-                        ? <>{walletReference(sourceWallet)}<i aria-hidden="true">→</i>{walletReference(destinationWallet)}</>
-                        : <>
-                          <small>{tr(transaction.type === 'income' ? 'tx.to' : 'tx.from')}</small>
-                          {walletReference(sourceWallet)}
-                        </>}
-                    </span>
-                  )}
+                <div className="r">
                   <div className={`val ${toneOf(transaction)}`}>
                     {formatAmount(transaction)}
                   </div>

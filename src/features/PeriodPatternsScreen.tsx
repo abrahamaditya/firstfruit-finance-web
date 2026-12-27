@@ -34,56 +34,55 @@ export default function PeriodPatternsScreen({ patterns, loading }: { patterns: 
 
   return (
     <div className="period-patterns">
-      <div className="report-metric-heading">
-        <div>
-          <span>{t('reports.patternTitle')}</span>
-          <small>{t('reports.patternCount', { count: patterns.length })}</small>
-        </div>
-        <p>{t('reports.patternLead')}</p>
+      <div className="sec first">
+        <span className="t">{t('reports.patternTitle')}</span>
+        <span className="daily-avg">{t('reports.patternCount', { count: patterns.length })}</span>
+      </div>
+      <div className="flow-toggle" role="group" aria-label={t('reports.patternMetric')}>
+        <button type="button" className={metric === 'expense' ? 'on' : ''}
+          aria-pressed={metric === 'expense'} onClick={() => setMetric('expense')}>
+          {t('reports.actualExpense')}
+        </button>
+        <button type="button" className={metric === 'income' ? 'on' : ''}
+          aria-pressed={metric === 'income'} onClick={() => setMetric('income')}>
+          {t('reports.actualIncome')}
+        </button>
       </div>
 
       <section className="pattern-summary" aria-label={t('reports.patternTitle')}>
         <div>
-          <span>{t('reports.patternLatestDaily')}</span>
+          <span>{t('reports.patternLatestDaily', {
+            metric: t(metric === 'expense' ? 'reports.actualExpense' : 'reports.actualIncome'),
+            name: latest.period.alias,
+          })}</span>
           <b>{money.fmt(latestValue)}</b>
-          <small>{latest.period.alias}</small>
+          <small>{change == null || !prior
+            ? t('reports.patternNoComparison')
+            : t('reports.patternLatestChange', {
+                change: `${change > 0 ? '+' : change < 0 ? '−' : ''}${Math.abs(change)}%`,
+                name: prior.period.alias,
+              })}</small>
         </div>
         <div>
           <span>{t('reports.patternAverageDaily', { count: recent.length })}</span>
           <b>{money.fmt(average)}</b>
-          <small>{change == null
-            ? t('reports.patternNoComparison')
-            : t('reports.patternLatestChange', { change: `${change > 0 ? '+' : ''}${change}%` })}</small>
         </div>
       </section>
 
       <section className="pattern-card">
         <div className="pattern-card-head">
-          <div>
-            <b>{t('reports.patternDailyTrend')}</b>
-            <small>{t('reports.patternDailyNote')}</small>
-          </div>
-          <div className="pattern-metric-switch" role="group" aria-label={t('reports.patternMetric')}>
-            <button type="button" className={metric === 'expense' ? 'on' : ''}
-              aria-pressed={metric === 'expense'} onClick={() => setMetric('expense')}>
-              {t('reports.actualExpense')}
-            </button>
-            <button type="button" className={metric === 'income' ? 'on' : ''}
-              aria-pressed={metric === 'income'} onClick={() => setMetric('income')}>
-              {t('reports.actualIncome')}
-            </button>
-          </div>
+          <b>{t('reports.patternDailyTrend')}</b>
         </div>
         <div className="pattern-bars">
           {patterns.map(row => {
             const amount = row[metric === 'expense' ? 'expensePerDay' : 'incomePerDay'];
             return (
               <div className="pattern-bar-row" key={row.period.id}>
-                <span title={row.period.alias}>{row.period.alias}</span>
+                <span>{row.period.alias}</span>
                 <div className="pattern-bar-track" aria-hidden="true">
                   <i className={metric} style={{ width: amount > 0 ? `${Math.max(3, amount / peak * 100)}%` : '0%' }} />
                 </div>
-                <strong>{money.fmtCompact(amount)}</strong>
+                <strong>{money.fmt(amount)}</strong>
               </div>
             );
           })}
@@ -106,7 +105,7 @@ export default function PeriodPatternsScreen({ patterns, loading }: { patterns: 
                 <div className="pattern-category" key={category}>
                   <div className="pattern-category-heading">
                     <span>{category || t('reports.uncategorized')}</span>
-                    <strong>{money.fmtCompact(values.at(-1) ?? 0)}{t('reports.perDaySuffix')}</strong>
+                    <strong>{money.fmt(values.at(-1) ?? 0)}{t('reports.perDaySuffix')}</strong>
                   </div>
                   <div className="pattern-category-spark" aria-label={t('reports.patternCategoryTrend', { category: category || t('reports.uncategorized') })}>
                     {values.map((value, index) => (
@@ -123,10 +122,7 @@ export default function PeriodPatternsScreen({ patterns, loading }: { patterns: 
 
       <section className="pattern-card">
         <div className="pattern-card-head">
-          <div>
-            <b>{t('reports.patternPeriodDetails')}</b>
-            <small>{t('reports.patternPeriodDetailsNote')}</small>
-          </div>
+          <b>{t('reports.patternPeriodDetails')}</b>
         </div>
         <div className="pattern-period-list">
           {[...patterns].reverse().map(row => (

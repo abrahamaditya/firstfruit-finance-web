@@ -5,6 +5,7 @@ import type { User } from '@supabase/supabase-js';
 import { useRouter } from 'next/navigation';
 import { getBrowserSupabase } from './browser';
 import { isSupabaseConfigured } from './config';
+import { authMessage } from './error-messages';
 import { displayNameMetadata } from '../../core/preferences';
 import { Eye, EyeOff } from '../../components/ui/icons';
 
@@ -248,9 +249,9 @@ export function AuthBoundary({ children }: { children: React.ReactNode }) {
       <AuthShell>
         <div className="auth-card">
           <img src="/brand/logo.svg" alt="" />
-          <h1>Workspace belum tersedia</h1>
-          <p>Bootstrap akun belum selesai. Coba muat ulang atau keluar lalu masuk kembali.</p>
-          <button className="cta" onClick={() => void auth.refreshWorkspaces()}>Coba lagi</button>
+          <h1>Akunmu Belum Siap</h1>
+          <p>Muat ulang halaman. Kalau masih begini, keluar lalu masuk lagi.</p>
+          <button className="cta" onClick={() => void auth.refreshWorkspaces()}>Coba Lagi</button>
         </div>
       </AuthShell>
     );
@@ -343,8 +344,8 @@ function PasswordRecoveryScreen() {
     setBusy(true);
     setError('');
     const { error: updateError } = await getBrowserSupabase().auth.updateUser({ password });
-    if (updateError) setError(updateError.message);
-    else setMessage('Password berhasil diperbarui. Muat ulang untuk melanjutkan.');
+    if (updateError) setError(authMessage(updateError));
+    else setMessage('Password diperbarui. Muat ulang halaman untuk melanjutkan.');
     setBusy(false);
   };
 
@@ -355,9 +356,9 @@ function PasswordRecoveryScreen() {
           <img src="/brand/logo.svg" alt="" />
           <span className="wordmark"><b>First<span>Fruit</span></b><small>Finance</small></span>
         </div>
-        <span className="auth-eyebrow">Pemulihan akun</span>
-        <h1>Buat password baru</h1>
-        <p>Gunakan minimal 10 karakter dan hindari password yang dipakai di layanan lain.</p>
+        <span className="auth-eyebrow">Pemulihan Akun</span>
+        <h1>Buat Password Baru</h1>
+        <p>Minimal 10 karakter, jangan sama dengan password lain.</p>
         <form className="auth-form" onSubmit={submit}>
           <PasswordField
             label="Password baru"
@@ -367,7 +368,7 @@ function PasswordRecoveryScreen() {
           />
           {error && <div className="auth-error">{error}</div>}
           {message && <div className="auth-success">{message}</div>}
-          <button className="cta" disabled={busy || Boolean(message)}>{busy ? 'Memproses…' : 'Simpan password'}</button>
+          <button className="cta" disabled={busy || Boolean(message)}>{busy ? 'Memproses' : 'Simpan Password'}</button>
         </form>
       </div>
     </AuthShell>
@@ -379,7 +380,7 @@ function AuthLoading() {
     <AuthShell>
       <div className="auth-card auth-loading">
         <img src="/brand/logo.svg" alt="" />
-        <span>Menyiapkan FirstFruit…</span>
+        <span>Menyiapkan FirstFruit</span>
       </div>
     </AuthShell>
   );
@@ -390,11 +391,8 @@ function SupabaseSetupRequired() {
     <AuthShell>
       <div className="auth-card">
         <img src="/brand/logo.svg" alt="" />
-        <span className="auth-eyebrow">Setup diperlukan</span>
         <h1>Hubungkan Supabase</h1>
         <p>Salin <code>.env.example</code> menjadi <code>.env.local</code>, lalu isi URL dan publishable key Supabase.</p>
-        <div className="auth-command">Hubungkan aplikasi ke project Supabase Cloud</div>
-        <p className="auth-hint">FirstFruit tidak kembali ke data demo agar data production tidak tercampur dengan data akun.</p>
       </div>
     </AuthShell>
   );
@@ -421,7 +419,7 @@ function AuthScreen() {
           redirectTo: `${window.location.origin}/login`,
         });
         if (resetError) throw resetError;
-        setMessage('Tautan pemulihan sudah dikirim ke email Anda.');
+        setMessage('Tautan pemulihan sudah dikirim ke emailmu.');
       } else if (mode === 'signup') {
         const displayName = name.trim();
         const { error: signUpError } = await supabase.auth.signUp({
@@ -433,13 +431,13 @@ function AuthScreen() {
           },
         });
         if (signUpError) throw signUpError;
-        setMessage('Akun dibuat. Periksa email jika verifikasi diwajibkan.');
+        setMessage('Akun dibuat. Cek email untuk verifikasi.');
       } else {
         const { error: loginError } = await supabase.auth.signInWithPassword({ email, password });
         if (loginError) throw loginError;
       }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Autentikasi gagal.');
+      setError(authMessage(caught));
     } finally {
       setBusy(false);
     }
@@ -452,14 +450,13 @@ function AuthScreen() {
           <img src="/brand/logo.svg" alt="" />
           <span className="wordmark"><b>First<span>Fruit</span></b><small>Finance</small></span>
         </div>
-        <span className="auth-eyebrow">Keuangan yang rapi, keputusan yang tenang</span>
-        <h1>{mode === 'signup' ? 'Buat akun' : mode === 'forgot' ? 'Pulihkan akun' : 'Selamat datang'}</h1>
+        <h1>{mode === 'signup' ? 'Buat Akun' : mode === 'forgot' ? 'Pulihkan Akun' : 'Selamat Datang'}</h1>
         <p>
           {mode === 'signup'
-            ? 'Workspace personal dan ledger aman dibuat otomatis.'
+            ? 'Isi data berikut untuk mulai mencatat.'
             : mode === 'forgot'
-              ? 'Kami akan mengirim tautan pemulihan.'
-              : 'Masuk untuk melanjutkan ke workspace Anda.'}
+              ? 'Tautan pemulihan dikirim ke emailmu.'
+              : 'Masuk untuk melihat keuanganmu.'}
         </p>
         <form className="auth-form" onSubmit={submit}>
           {mode === 'signup' && (
@@ -479,16 +476,16 @@ function AuthScreen() {
           )}
           {error && <div className="auth-error">{error}</div>}
           {message && <div className="auth-success">{message}</div>}
-          <button className="cta" disabled={busy}>{busy ? 'Memproses…' : mode === 'signup' ? 'Buat akun' : mode === 'forgot' ? 'Kirim tautan' : 'Masuk'}</button>
+          <button className="cta" disabled={busy}>{busy ? 'Memproses' : mode === 'signup' ? 'Buat Akun' : mode === 'forgot' ? 'Kirim Tautan' : 'Masuk'}</button>
         </form>
         <div className="auth-links">
           {mode === 'login' ? (
             <>
-              <button onClick={() => setMode('forgot')}>Lupa password?</button>
-              <button onClick={() => setMode('signup')}>Belum punya akun</button>
+              <button onClick={() => setMode('forgot')}>Lupa Password?</button>
+              <button onClick={() => setMode('signup')}>Buat Akun</button>
             </>
           ) : (
-            <button onClick={() => setMode('login')}>Kembali ke halaman masuk</button>
+            <button onClick={() => setMode('login')}>Kembali ke Halaman Masuk</button>
           )}
         </div>
       </div>

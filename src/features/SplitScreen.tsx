@@ -14,7 +14,7 @@ const PALETTE = ['#2F4858', '#C76D3A', '#9B6B43', '#4c2a86', '#0a8cd4', '#00786a
 const uid = () => Math.random().toString(36).slice(2, 9);
 
 const initialPeople: SplitPerson[] = [
-  { id: ME, name: 'Saya', color: 'var(--emerald)' },
+  { id: ME, name: 'Saya', color: '#0A8055' },
 ];
 
 const newItem = (people: SplitPerson[]): SplitItem => ({
@@ -99,7 +99,7 @@ export default function SplitScreen() {
       ui.notify(t('split.created', { n: owedToMe.length }));
       ui.go('piutang');
     } catch (caught) {
-      ui.notify(caught instanceof Error ? caught.message : 'Split bill gagal dibuat');
+      ui.notify(caught instanceof Error ? caught.message : 'Piutang gagal dicatat. Coba lagi.');
     } finally {
       setCreating(false);
     }

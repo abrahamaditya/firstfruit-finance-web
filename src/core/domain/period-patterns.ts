@@ -88,6 +88,16 @@ export interface BudgetForecast {
 }
 
 /**
+ * Transaksi yang memakai anggaran. Setoran tabungan dicatat sebagai transfer, tetapi tetap
+ * mengurangi anggarannya; melewatkannya membuat setoran yang sudah lunas tampak belum dibayar.
+ */
+const usesBudget = (transaction: Transaction, budgetId: string) =>
+  transaction.budgetId === budgetId && transaction.type !== 'income' && !transaction.adjustment;
+
+const spendDaysOf = (transactions: Transaction[]) =>
+  new Set(transactions.map(transaction => calendarDay(transaction.date))).size;
+
+/**
  * Memperkirakan realisasi anggaran, bukan seluruh pengeluaran. Untuk kategori yang punya
  * riwayat, porsi yang biasanya muncul setelah titik waktu ini diambil dari maksimal tiga
  * periode selesai. Biaya yang biasa dibayar di awal tidak dikalikan sepanjang bulan.
@@ -132,8 +142,7 @@ export function forecastBudgetRealization(
         // durasi berbeda jauh yang diskalakan menurut hari.
         const scale = Math.abs(pastDays - totalDays) / totalDays <= 0.2
           ? 1 : totalDays / pastDays;
-        const linked = transactions.filter(transaction => transaction.budgetId === candidate.id
-          && transaction.type === 'expense' && !transaction.adjustment);
+        const linked = transactions.filter(transaction => usesBudget(transaction, candidate.id));
         const linkedTotal = linked.reduce((sum, transaction) => sum + transaction.amount, 0);
         const cutoff = calendarDay(historicalPeriod.start) + Math.ceil(fraction * pastDays) - 1;
         // Bila arsip transaksi tidak lengkap, tanggalnya tidak cukup untuk menyimpulkan
@@ -142,9 +151,19 @@ export function forecastBudgetRealization(
           ? linked.filter(transaction => calendarDay(transaction.date) > cutoff)
             .reduce((sum, transaction) => sum + transaction.amount, 0) / linkedTotal
           : 1 - fraction;
-        return { total: candidate.spent * scale, future: candidate.spent * scale * remainingShare };
+        return {
+          total: candidate.spent * scale,
+          future: candidate.spent * scale * remainingShare,
+          spendDays: spendDaysOf(linked),
+        };
       });
       const expectedTotal = median(futureSamples.map(sample => sample.total));
+      // Biaya sekali bayar per periode (kiriman keluarga, setoran, tagihan). Kalau bulan ini
+      // dibayar lebih awal, sisanya bukan pembayaran kedua.
+      if (median(futureSamples.map(sample => sample.spendDays)) === 1) {
+        total += Math.max(spent, expectedTotal);
+        return;
+      }
       const expectedFuture = median(futureSamples.map(sample => sample.future));
       const expectedSoFar = median(futureSamples.map(sample => sample.total - sample.future));
       // Kenaikan yang sudah terlihat boleh mengubah estimasi biaya tersisa sedikit,
@@ -158,9 +177,7 @@ export function forecastBudgetRealization(
     }
 
     fallbackCategories += 1;
-    const spendDays = new Set(transactions.filter(transaction => transaction.budgetId === budget.id
-      && transaction.type === 'expense' && !transaction.adjustment)
-      .map(transaction => calendarDay(transaction.date))).size;
+    const spendDays = spendDaysOf(transactions.filter(transaction => usesBudget(transaction, budget.id)));
     const paceEnd = elapsed >= 7 && spendDays >= 3
       ? spent / elapsed * totalDays : budget.allocated;
     const paceWeight = elapsed >= 7 && spendDays >= 3 ? Math.min(0.65, fraction * 0.65) : 0;

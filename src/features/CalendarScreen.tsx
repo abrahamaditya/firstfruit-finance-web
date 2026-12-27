@@ -6,6 +6,7 @@ import { useInstallments, useReminders, useSubscriptions, useTransactions, useWa
 import { useRepositories } from '../infrastructure/RepositoryProvider';
 import { addDays, billingDatesInRange, dayKey, monthGrid, startOfDay, weekGrid } from '../core/domain/calendar';
 import { Check, ChevronR, Clock, Plus, Recur, Up, Down, TransferCard } from '../components/ui/icons';
+import { categoryTone } from '../core/domain/categories';
 import { isActualIncome, isIncome, netWorthDirection } from '../core/domain/calculations';
 import { installmentSchedule } from '../core/domain/installment-schedule';
 
@@ -165,7 +166,7 @@ export default function CalendarScreen() {
               {showTx && view === 'week' && (totals.income > 0 || totals.expense > 0) && (
                 <span className="cal-amt">
                   {totals.expense > 0 && <em className="out">−{money.fmtCompact(totals.expense)}</em>}
-                  {totals.income > 0 && <em className="in" title={t('reports.income')}>+{money.fmtCompact(totals.income)}</em>}
+                  {totals.income > 0 && <em className="in" title={t('tx.filterIncome')}>+{money.fmtCompact(totals.income)}</em>}
                   {totals.actualIncome > 0 && <em className="real-in" title={t('reports.actualIncome')}>{t('cal.realShort')} +{money.fmtCompact(totals.actualIncome)}</em>}
                 </span>
               )}
@@ -201,7 +202,7 @@ export default function CalendarScreen() {
       ))}
 
       {selectedEntry.bills.map((bill) => (
-        <div className="row" key={bill.id} onClick={() => ui.go(bill.kind === 'installment' ? 'installments' : 'subs')}>
+        <div className="row stacked" key={bill.id} onClick={() => ui.go(bill.kind === 'installment' ? 'installments' : 'subs')}>
           <div className="ic"><Recur /></div>
           <div className="mid"><div className="t1">{bill.name}</div><div className="t2"><span className="chip">{t(bill.kind === 'installment' ? 'cal.installmentDue' : 'cal.billingDue')}</span></div></div>
           <div className="r"><div className="val out">−{money.fmt(bill.amount)}</div></div>
@@ -210,7 +211,7 @@ export default function CalendarScreen() {
 
       {showTx && selectedEntry.tx.map((item) => (
         <div
-          className="row"
+          className="row stacked"
           key={item.id}
           onClick={() => ui.openItem(transactionTitle(item), item.type === 'transfer' ? 'transfer' : 'transaksi', item.id)}
         >
@@ -222,12 +223,11 @@ export default function CalendarScreen() {
             <div className="t2">
               {item.adjustment ? (
                 <span className="chip">{t('tx.adjustmentChip')}</span>
-              ) : item.type === 'income' && (
-                <span className="chip" data-cat="income">
-                  {isActualIncome(item) ? t('reports.actualIncome') : t('tx.receivableIncome')}
-                </span>
+              ) : item.type === 'income' && !isActualIncome(item) ? (
+                <span className="chip" data-cat="income">{t('tx.receivableIncome')}</span>
+              ) : item.labels.length > 0 && (
+                <span className="chip" data-cat={categoryTone(item.labels.at(-1)!)}>{item.labels.at(-1)}</span>
               )}
-              {item.labels[0] && <span className="chip">{item.labels[0]}</span>}
               {item.merchant && <span className="chip">📍 {item.merchant}</span>}
             </div>
           </div>

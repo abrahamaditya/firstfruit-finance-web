@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { useBudgets, useDashboard, useTransactions, useInstallments, usePeriods } from '../application/hooks';
+import { useBudgets, useDashboard, useTransactions, usePeriods } from '../application/hooks';
 import { useUI, useMoney, useT } from '../components/AppShell';
 import { Chevron, Download, TrendUp } from '../components/ui/icons';
 import { addDays, dayKey, startOfDay } from '../core/domain/calendar';
@@ -12,11 +12,11 @@ import {
   isIncome,
 } from '../core/domain/calculations';
 import { categoryPath } from '../core/domain/categories';
-import { isInstallmentTransaction, runningInstallmentCount } from '../core/domain/credit-card';
+import { isInstallmentTransaction } from '../core/domain/credit-card';
 import { installmentSchedule } from '../core/domain/installment-schedule';
 import {
-  categoryTree, groupBy, isHabitualExpense, longestNoSpendStreak, noSpendDays,
-  runwayDays, transactionPath, weekdayPattern,
+  categoryTree, comparisonSpan, firstRecordedDay, groupBy, isHabitualExpense, noSpendDays,
+  runwayDays, splitLargePurchases, transactionPath, weekdayPattern,
 } from '../core/domain/report-insights';
 import { forecastBudgetRealization, periodPatterns } from '../core/domain/period-patterns';
 import PeriodPatternsScreen from './PeriodPatternsScreen';
@@ -118,24 +118,16 @@ const weekdayLabel = (weekday: number, locale: string, long = false) =>
 
 export default function ReportsScreen() {
   const ui = useUI();
-  const moneyBase = useMoney();
-  // Laporan dipakai untuk membaca angka dan mengambil keputusan, sehingga semua nominal
-  // sengaja memakai format penuh. Komponen lain tetap boleh memakai format ringkas.
-  const money = {
-    ...moneyBase,
-    fmtCompact: moneyBase.fmt,
-    fmtCompactSigned: moneyBase.fmtSigned,
-  };
+  const money = useMoney();
   const t = useT();
   const locale = ui.prefs.language === 'EN' ? 'en-US' : 'id-ID';
   const { data: allTransactions, loading: transactionsLoading } = useTransactions();
-  const { data: allInstallments } = useInstallments();
   const { budgets, loading: budgetsLoading } = useBudgets();
   const { periods, loading: periodsLoading } = usePeriods();
   const dashboard = useDashboard();
   const [section, setSection] = useState<'overview' | 'patterns'>('overview');
   const [range, setRange] = useState<Range>('activePeriod');
-  const [flow, setFlow] = useState<Flow>('expense');
+  const [flow, setFlow] = useState<Flow>('actualExpense');
   const [openSector, setOpenSector] = useState<string | null>(null);
   const [openWeekday, setOpenWeekday] = useState<number | null>(null);
   const [weekdayScope, setWeekdayScope] = useState('all');
@@ -183,25 +175,17 @@ export default function ReportsScreen() {
   const actualIncome = actualIncomeTransactions.reduce((sum, transaction) => sum + transaction.amount, 0);
   const spending = expenses.reduce((sum, transaction) => sum + transaction.amount, 0);
   const actualExpense = actualExpenseTransactions.reduce((sum, transaction) => sum + transaction.amount, 0);
-  const benefitRows: Array<{
-    scope: TransactionBenefitScope;
-    label: string;
-    color: string;
-    total: number;
-    count: number;
-  }> = [
-    { scope: 'self', label: t('reports.benefitSelf'), color: '#8AB6F9', total: 0, count: 0 },
-    { scope: 'shared', label: t('reports.benefitShared'), color: '#F5C26B', total: 0, count: 0 },
-    { scope: 'other', label: t('reports.benefitOther'), color: '#B69AF6', total: 0, count: 0 },
-  ];
-  // Membentuk piutang bukan pemanfaatan dana. Walaupun ia dicatat sebagai expense
-  // untuk arus kas bruto, nominalnya tidak boleh masuk ringkasan penggunaan.
-  expenses.filter((transaction) => !transaction.isReceivable).forEach((transaction) => {
-    const row = benefitRows.find((item) => item.scope === benefitScopeOf(transaction));
-    if (!row) return;
-    row.total += transaction.amount;
-    row.count += 1;
-  });
+  // Porsi yang menjadi piutang akan kembali, jadi bukan uang yang dipakai siapa pun.
+  const benefitRows = ([
+    ['self', t('reports.benefitSelf'), '#8AB6F9'],
+    ['shared', t('reports.benefitShared'), '#F5C26B'],
+    ['other', t('reports.benefitOther'), '#B69AF6'],
+  ] as Array<[TransactionBenefitScope, string, string]>).map(([scope, label, color]) => ({
+    scope, label, color,
+    total: actualExpenseTransactions
+      .filter(transaction => benefitScopeOf(transaction) === scope)
+      .reduce((sum, transaction) => sum + transaction.amount, 0),
+  }));
   const cashIn = income + transferVolume;
   const cashOut = spending + transferVolume;
   const netCashflow = actualIncome - actualExpense;
@@ -210,48 +194,66 @@ export default function ReportsScreen() {
     : [];
   const totalBudget = activeBudgets.reduce((sum, budget) => sum + budget.allocated, 0);
   const usedBudget = activeBudgets.reduce((sum, budget) => sum + budget.spent, 0);
-  const remainingBudget = totalBudget - usedBudget;
   const budgetUsage = totalBudget ? Math.round((usedBudget / totalBudget) * 100) : 0;
 
-  const selectedRangeDays = calendarDays(rangeStart, rangeEnd);
-  const dailyAverage = Math.round(actualExpense / selectedRangeDays);
+  // Hari sebelum catatan pertama bukan "hari tanpa belanja": datanya memang belum ada.
+  const firstDay = firstRecordedDay(allTransactions);
+  const countedFrom = firstDay && firstDay > rangeStart && firstDay <= rangeEnd ? firstDay : rangeStart;
+  const countedDays = calendarDays(countedFrom, rangeEnd);
+  const dailyAverage = Math.round(actualExpense / countedDays);
 
-  // ===== Rentang sebelumnya, panjangnya persis sama =====
-  // Pembanding harus sepanjang rentang aktif, bukan "bulan lalu": rentang 7 hari yang
-  // dibandingkan dengan sebulan penuh akan selalu terlihat membaik drastis.
-  const previousRangeStart = addDays(rangeStart, -selectedRangeDays);
-  const previousTransactions = allTransactions.filter((transaction) => {
+  // ===== Rentang pembanding (aturannya di comparisonSpan) =====
+  const activePeriod = dashboard.period;
+  const previousPeriod = activePeriod
+    ? periods
+      .filter(period => period.status !== 'draft' && new Date(period.start) < new Date(activePeriod.start))
+      .sort((a, b) => new Date(b.start).getTime() - new Date(a.start).getTime())[0] ?? null
+    : null;
+  const comparisonBasis = range === 'daily'
+    ? null
+    : range === 'activePeriod'
+      ? activePeriod ? { previousPeriod } : { months: 1 }
+      : { months: range === '3months' ? 3 : 6 };
+  const previousSpan = comparisonSpan({ from: rangeStart, to: rangeEnd }, comparisonBasis, firstDay);
+  const comparisonLabel = !previousSpan
+    ? t('reports.noComparison')
+    : range === 'activePeriod' && previousPeriod
+      ? t('reports.vsPeriod', {
+          days: calendarDays(previousSpan.from, previousSpan.to), name: previousPeriod.alias,
+        })
+      : t('reports.vsPrevious');
+  const previousTransactions = previousSpan ? allTransactions.filter((transaction) => {
     const at = new Date(transaction.date);
-    return !transaction.adjustment && at >= previousRangeStart && at < rangeStart;
-  });
+    return !transaction.adjustment && at >= previousSpan.from && at < addDays(previousSpan.to, 1);
+  }) : [];
   const previousExpenses = previousTransactions.filter(item => item.type === 'expense');
-  const previousTransfers = previousTransactions.filter(item => item.type === 'transfer');
-  const previousTransferVolume = previousTransfers.reduce((sum, item) => sum + item.amount, 0);
-  const previousIncomeTotal = previousTransactions.filter(isIncome)
-    .reduce((sum, item) => sum + item.amount, 0);
   const previousActualIncomeTotal = previousTransactions
     .filter(isActualIncome)
     .reduce((sum, item) => sum + item.amount, 0);
-  const previousSpending = previousExpenses.reduce((sum, item) => sum + item.amount, 0);
   const previousActualExpense = previousExpenses.reduce(
     (sum, item) => sum + actualExpenseAmount(item), 0,
   );
-  const previousCashIn = previousIncomeTotal + previousTransferVolume;
-  const previousCashOut = previousSpending + previousTransferVolume;
   const previousNet = previousActualIncomeTotal - previousActualExpense;
   const deltaPercent = (current: number, previous: number) =>
     previous === 0 ? null : ((current - previous) / Math.abs(previous)) * 100;
-  const formatDelta = (value: number | null) => value == null
-    ? t('reports.newCategory')
+  // Di atas 1.000% persentase tidak lagi terbaca sebagai ukuran; kelipatan lebih jelas.
+  const formatDelta = (value: number) => value >= 1000
+    ? t('reports.timesMore', { times: Math.round(value / 100 + 1).toLocaleString(locale) })
     : `${value > 0 ? '+' : value < 0 ? '−' : ''}${Math.abs(value).toLocaleString(locale, {
         maximumFractionDigits: 0,
       })}%`;
 
-  // ===== Kesehatan arus kas =====
+  // ===== Kebiasaan =====
   const savingsRate = actualIncome > 0 ? Math.round((netCashflow / actualIncome) * 100) : null;
-  const runway = runwayDays(dashboard.netLiquidity, dailyAverage);
-  const freeDays = noSpendDays(expenses, rangeStart, rangeEnd);
-  const freeStreak = longestNoSpendStreak(expenses, rangeStart, rangeEnd);
+  // Ketahanan dana memakai 30 hari terakhir, bukan rentang yang dipilih: di hari kedua
+  // periode, satu kiriman besar membuat dana tampak habis dalam dua hari.
+  const monthAgo = addDays(today, -29);
+  const recentFrom = firstDay && firstDay > monthAgo ? firstDay : monthAgo;
+  const recentDailySpend = Math.round(allTransactions
+    .filter(transaction => new Date(transaction.date) >= recentFrom && new Date(transaction.date) < addDays(today, 1))
+    .reduce((sum, transaction) => sum + actualExpenseAmount(transaction), 0) / calendarDays(recentFrom, today));
+  const runway = runwayDays(dashboard.netLiquidity, recentDailySpend);
+  const freeDays = noSpendDays(expenses, countedFrom, rangeEnd);
 
   // ===== Pola hari dalam seminggu =====
   // Hanya belanja berpola kebiasaan yang dihitung — lihat isHabitualExpense untuk
@@ -266,30 +268,28 @@ export default function ReportsScreen() {
     ? expenses.filter(transaction => !transaction.budgetId)
     : selectedWeekdayBudgetId
       ? expenses.filter(transaction => transaction.budgetId === selectedWeekdayBudgetId)
-      : expenses.filter(isHabitualExpense);
+      : splitLargePurchases(expenses.filter(isHabitualExpense)).regular;
   const excludedExpenses = weekdayScope === 'all'
-    ? expenses.filter(transaction => !isHabitualExpense(transaction))
+    ? expenses.filter(transaction => !weekdayExpenses.includes(transaction))
     : [];
   const excludedTotal = excludedExpenses.reduce((sum, transaction) => sum + transaction.amount, 0);
-  const weekdays = weekdayPattern(weekdayExpenses, rangeStart, rangeEnd);
-  const weekdayPeak = Math.max(...weekdays.map(entry => entry.total), 1);
-  // Yang disyaratkan hanya harinya pernah muncul di rentang. Belanja nol BUKAN alasan
-  // untuk dikeluarkan dari peringkat — hari yang tiga kali muncul tanpa sekali pun belanja
-  // justru jawaban paling benar untuk "hari paling hemat"; menyaringnya membuat kartu itu
-  // menunjuk hari lain sementara grafik di atasnya jelas-jelas menampilkan Rp 0.
-  const measuredWeekdays = weekdays.filter(entry => entry.occurrences > 0);
-  const priciestWeekday = [...measuredWeekdays].sort((a, b) => b.total - a.total)[0];
-  const leanestWeekday = [...measuredWeekdays].sort((a, b) => a.total - b.total)[0];
+  // Diurutkan mulai Senin, sama dengan Kalender. Yang dibandingkan rata-rata per hari:
+  // rentang 30 hari bisa memuat lima Sabtu tetapi hanya empat Senin.
+  const weekdayStats = weekdayPattern(weekdayExpenses, countedFrom, rangeEnd);
+  const weekdays = [...weekdayStats.slice(1), weekdayStats[0]];
+  const weekdayPeak = Math.max(...weekdays.map(entry => entry.average), 1);
+  const priciestWeekday = weekdays
+    .filter(entry => entry.average > 0)
+    .sort((a, b) => b.average - a.average)[0];
   const weekendDays = weekdays.filter(entry => entry.weekday === 0 || entry.weekday === 6);
   const workDays = weekdays.filter(entry => entry.weekday > 0 && entry.weekday < 6);
   const averageOf = (entries: typeof weekdays) => {
     const occurrences = entries.reduce((sum, entry) => sum + entry.occurrences, 0);
     const total = entries.reduce((sum, entry) => sum + entry.total, 0);
-    return occurrences > 0 ? Math.round(total / occurrences) : 0;
+    return occurrences > 0 ? Math.round(total / occurrences) : null;
   };
   const weekendAverage = averageOf(weekendDays);
   const workdayAverage = averageOf(workDays);
-  const weekendGap = deltaPercent(weekendAverage, workdayAverage);
 
   // ===== Kategori bertingkat =====
   const expenseFlow = flow === 'expense' || flow === 'actualExpense';
@@ -316,10 +316,6 @@ export default function ReportsScreen() {
       const amount = flow === 'actualExpense' ? actualExpenseAmount(transaction) : transaction.amount;
       previousSectorTotals.set(sector, (previousSectorTotals.get(sector) ?? 0) + amount);
     });
-  const activeCategoryCount = new Set(
-    flowTransactions.map(transaction => transactionPath(transaction).join('›')),
-  ).size;
-  const topSector = sectors[0];
   const shownSectorTotal = sectors.slice(0, 8).reduce((sum, sector) => sum + sector.total, 0);
   const otherSectorTotal = Math.max(0, flowTotal - shownSectorTotal);
 
@@ -334,16 +330,6 @@ export default function ReportsScreen() {
     !!transaction.toWalletId && creditWalletIds.has(transaction.toWalletId),
   );
   const creditPaymentsTotal = creditPayments.reduce((sum, transaction) => sum + transaction.amount, 0);
-  const activeInstallmentCount = runningInstallmentCount(
-    allInstallments, dayKey(dashboard.cardPeriod?.end ?? new Date()),
-  );
-  const cardBillParts = [
-    dashboard.card.previousDue > 0 && t('home.cardBillPrevious', { amount: money.fmtCompact(dashboard.card.previousDue) }),
-    dashboard.card.spending > 0 && t('home.cardBillSpending', { amount: money.fmtCompact(dashboard.card.spending) }),
-    dashboard.card.cashAdvance > 0 && t('home.cardBillCashAdvance', { amount: money.fmtCompact(dashboard.card.cashAdvance) }),
-    dashboard.card.installmentDue > 0 && t('home.cardBillInstallments', { amount: money.fmtCompact(dashboard.card.installmentDue) }),
-  ].filter(Boolean).join(' · ');
-
   const walletNames = new Map(dashboard.wallets.map(wallet => [wallet.id, wallet.name]));
   const budgetNames = new Map(budgets.map(budget => [budget.id, budget.category]));
 
@@ -369,7 +355,7 @@ export default function ReportsScreen() {
   const endBalance = dashboard.netLiquidity - futureCashDelta;
   const openingBalance = endBalance
     - trendTransactions.reduce((sum, transaction) => sum + deltaOf(transaction), 0);
-  const trendBuckets = trendBucketsFor(range, rangeStart, rangeEnd, locale);
+  const trendBuckets = trendBucketsFor(range, countedFrom, rangeEnd, locale);
   const monthlyTrend = range === '3months' || range === '6months';
   const bucketDeltas = new Map(trendBuckets.map(bucket => [bucket.key, 0]));
   trendTransactions.forEach((transaction) => {
@@ -386,15 +372,6 @@ export default function ReportsScreen() {
     }),
   ];
   const trendChange = endBalance - openingBalance;
-  const trendPercent = openingBalance === 0
-    ? null
-    : (trendChange / Math.abs(openingBalance)) * 100;
-  const trendSummary = trendPercent == null
-    ? money.fmtCompactSigned(trendChange)
-    : `${trendPercent > 0 ? '+' : trendPercent < 0 ? '−' : ''}${Math.abs(trendPercent).toLocaleString(locale, {
-        minimumFractionDigits: 1,
-        maximumFractionDigits: 1,
-      })}%`;
   const chartTone = trendChange < 0 ? 'negative' : trendChange === 0 ? 'neutral' : 'positive';
   const chartColor = trendChange < 0 ? '#EF8676' : trendChange === 0 ? '#8AB6F9' : '#5BE9AA';
   const chartTop = 20;
@@ -456,15 +433,15 @@ export default function ReportsScreen() {
         'Tanggal',
         'Hari',
         'Jenis',
-        'Klasifikasi pemasukan',
-        'Klasifikasi pengeluaran',
-        'Pemanfaatan pengeluaran',
+        'Jenis pemasukan',
+        'Jenis pengeluaran',
+        'Dipakai untuk siapa',
         'Sifat',
         'Catatan',
         'Tempat',
-        'Kelompok besar',
+        'Kelompok',
         'Kategori',
-        'Spesifik',
+        'Subkategori',
         'Dompet sumber',
         'Dompet tujuan',
         'Anggaran',
@@ -480,17 +457,17 @@ export default function ReportsScreen() {
         return [
           at.toLocaleDateString('id-ID'),
           weekdayLabel(at.getDay(), 'id-ID', true),
-          transaction.type,
+          transaction.type === 'income' ? 'Pemasukan' : transaction.type === 'expense' ? 'Pengeluaran' : 'Transfer',
           transaction.type === 'income'
             ? isActualIncome(transaction) ? 'Pemasukan riil' : 'Pelunasan piutang'
             : '',
           transaction.type === 'expense'
-            ? actualExpenseAmount(transaction) > 0 ? 'Pengeluaran riil' : 'Pembentukan piutang'
+            ? actualExpenseAmount(transaction) > 0 ? 'Pengeluaran riil' : 'Piutang'
             : transaction.type === 'transfer' ? 'Transfer' : '',
           transaction.type === 'expense' && !transaction.isReceivable
             ? benefitScopeOf(transaction) === 'shared'
               ? 'Dipakai bersama'
-              : benefitScopeOf(transaction) === 'other' ? 'Untuk orang lain' : 'Diri sendiri sepenuhnya'
+              : benefitScopeOf(transaction) === 'other' ? 'Untuk orang lain' : 'Diri sendiri'
             : '',
           transaction.nature === 'unexpected' ? 'tak terduga' : 'terencana',
           transaction.note || '',
@@ -535,229 +512,299 @@ export default function ReportsScreen() {
   );
 
   if (section === 'patterns') return (
-    <>{reportSections}<PeriodPatternsScreen patterns={periodPatterns(periods, allTransactions, budgets)}
-      loading={transactionsLoading || budgetsLoading || periodsLoading} /></>
+    <>
+      <div className="report-top">{reportSections}</div>
+      <PeriodPatternsScreen patterns={periodPatterns(periods, allTransactions, budgets)}
+        loading={transactionsLoading || budgetsLoading || periodsLoading} />
+    </>
+  );
+
+  const transactionList = (rows: Transaction[], className: string) => (
+    <div className={`${className} budget-transactions`}>
+      {rows.length === 0 ? (
+        <span className="budget-transactions-empty">{t('reports.noData')}</span>
+      ) : rows.map((transaction) => {
+        const category = transactionPath(transaction).at(-1) ?? t('reports.uncategorized');
+        const name = transaction.merchant || transaction.note || category;
+        const incoming = transaction.type === 'income';
+        return (
+          <button
+            type="button"
+            className="budget-transaction"
+            key={transaction.id}
+            onClick={() => ui.openItem(name, 'transaksi', transaction.id)}
+          >
+            <span>
+              <b>{name}</b>
+              <small>
+                {new Date(transaction.date).toLocaleDateString(locale, {
+                  day: 'numeric', month: 'short', year: 'numeric',
+                })} · {category}
+              </small>
+            </span>
+            <b className={incoming ? 'positive' : 'negative'}>{incoming ? '+' : '−'}{money.fmt(transaction.amount)}</b>
+          </button>
+        );
+      })}
+    </div>
   );
 
   return (
     <>
-      {reportSections}
-      <div className="report-actions">
-        <div className="filter-pills report-range">
-          {rangeOptions.map(([value, label]) => (
-            <button key={value} className={range === value ? 'on' : ''} onClick={() => setRange(value)}>
+      <div className="report-top">
+        {reportSections}
+        <button className="addg" onClick={exportCsv}><Download />{t('reports.export')}</button>
+      </div>
+      <div className="report-range" role="group" aria-label={t('reports.rangeLabel')}>
+        {rangeOptions.map(([value, label]) => (
+          <button type="button" key={value} aria-pressed={range === value}
+            className={range === value ? 'on' : ''} onClick={() => setRange(value)}>
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* ===== Ringkasan riil ===== */}
+      <div className="sec first">
+        <span className="t">{selectedRangeLabel}</span>
+        <span className="daily-avg">{comparisonLabel}</span>
+      </div>
+      <div className="report-stats">
+        {([
+          ['in', t('reports.actualIncome'), actualIncome, previousActualIncomeTotal, true],
+          ['out', t('reports.actualExpense'), actualExpense, previousActualExpense, false],
+          [netCashflow < 0 ? 'out' : 'net', t('reports.realNet'), netCashflow, previousNet, true],
+        ] as Array<[string, string, number, number, boolean]>).map(([kind, label, current, previous, higherIsBetter]) => {
+          const signed = higherIsBetter && kind !== 'in';
+          const show = (value: number) => signed ? money.fmtSigned(value) : money.fmt(value);
+          const change = previousSpan ? deltaPercent(current, previous) : null;
+          // Naiknya pengeluaran bukan kabar baik, naiknya pemasukan iya: warnanya
+          // mengikuti maknanya, bukan arah angkanya.
+          const tone = !change ? 'flat' : (change > 0) === higherIsBetter ? 'down' : 'up';
+          return (
+            <div className={`report-stat ${kind}`} key={label}>
+              <span>{label}</span>
+              <b>{show(current)}</b>
+              {previousSpan && <small>{t('reports.previousValue', { amount: show(previous) })}</small>}
+              {change != null && <em className={tone}>{formatDelta(change)}</em>}
+            </div>
+          );
+        })}
+      </div>
+      <p className="report-note">{t('reports.realDefinition')}</p>
+
+      {/* ===== Rincian per kelompok ===== */}
+      <div className="sec">
+        <span className="t">{t('reports.sectorBreakdown')}</span>
+        <span className="daily-avg">{t('reports.sectorHint')}</span>
+      </div>
+      <div className="flow-toggle" role="group" aria-label={t('reports.sectorBreakdown')}>
+        {([['actualExpense', t('reports.actualExpense')], ['actualIncome', t('reports.actualIncome')], ['expense', t('reports.expenseWithReceivables')], ['income', t('reports.incomeWithRepayments')]] as Array<[Flow, string]>)
+          .map(([value, label]) => (
+            <button
+              type="button"
+              key={value}
+              aria-pressed={flow === value}
+              className={flow === value ? 'on' : ''}
+              onClick={() => { setFlow(value); setOpenSector(null); }}
+            >
               {label}
             </button>
           ))}
-        </div>
-        <button className="addg" onClick={exportCsv}><Download />{t('reports.export')}</button>
+      </div>
+      <div className="category-report-card">
+        {sectors.length === 0 ? (
+          <div className="saving-empty">
+            {expenseFlow ? t('reports.noData') : t('reports.noIncomeData')}
+          </div>
+        ) : (
+          <>
+            <div className="report-total">
+              <span>{t('reports.txTotal', { count: flowTransactions.length })}</span>
+              <b>{money.fmt(flowTotal)}</b>
+            </div>
+            <div className="category-distribution" aria-label={t('reports.categoryDistribution')}>
+              {sectors.slice(0, 8).map((sector, index) => (
+                <i
+                  key={sector.name}
+                  style={{
+                    width: `${flowTotal ? (sector.total / flowTotal) * 100 : 0}%`,
+                    background: CATEGORY_COLORS[index % CATEGORY_COLORS.length],
+                  }}
+                  title={`${sector.name}: ${money.fmt(sector.total)}`}
+                />
+              ))}
+              {otherSectorTotal > 0 && (
+                <i
+                  className="other"
+                  style={{ width: `${(otherSectorTotal / flowTotal) * 100}%` }}
+                  title={`${t('reports.otherCategories')}: ${money.fmt(otherSectorTotal)}`}
+                />
+              )}
+            </div>
+            <div className="sector-list">
+              {sectors.map((sector, index) => {
+                const color = CATEGORY_COLORS[index % CATEGORY_COLORS.length];
+                const share = flowTotal ? Math.round((sector.total / flowTotal) * 100) : 0;
+                const change = deltaPercent(sector.total, previousSectorTotals.get(sector.name) ?? 0);
+                // Untuk pengeluaran, naik itu buruk; untuk pemasukan sebaliknya.
+                const tone = change == null
+                  ? 'new'
+                  : change === 0
+                    ? 'flat'
+                    : (change > 0) === !expenseFlow ? 'down' : 'up';
+                const sectorTransactions = flowTransactions
+                  .filter(transaction => (transactionPath(transaction)[0] ?? t('reports.uncategorized')) === sector.name)
+                  .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+                // Piutang tidak memiliki turunan kategori, tetapi detail transaksinya
+                // tetap perlu dapat dibuka agar nominal totalnya bisa ditelusuri.
+                const expandable = sector.children.length > 0 || sectorTransactions.length > 0;
+                const open = expandable && openSector === sector.name;
+                return (
+                  <div className={`sector${open ? ' open' : ''}`} key={sector.name}>
+                    <button
+                      type="button"
+                      className="sector-head"
+                      aria-expanded={expandable ? open : undefined}
+                      onClick={() => expandable && setOpenSector(open ? null : sector.name)}
+                    >
+                      <span className="sector-main">
+                        <span className="category-report-head">
+                          <b><i style={{ background: color }} />{sector.name}</b>
+                          <strong>{money.fmt(sector.total)}</strong>
+                        </span>
+                        <span className="category-report-meta">
+                          <span>{share}% · {t('reports.txTotal', { count: sector.count })}</span>
+                          {previousSpan && (
+                            <em className={tone}>{change == null ? t('reports.newCategory') : formatDelta(change)}</em>
+                          )}
+                        </span>
+                        <span className="category-share-bar">
+                          <i style={{ width: `${share}%`, background: color }} />
+                        </span>
+                      </span>
+                      {expandable && <Chevron className="sector-caret" />}
+                    </button>
+                    {open && sector.children.length > 0 && (
+                      <div className="sector-children">
+                        {sector.children.map((child) => (
+                          <div className="sector-child" key={child.name}>
+                            <div className="sector-child-head">
+                              <b>{child.name}</b>
+                              <span>{money.fmt(child.total)}</span>
+                            </div>
+                            <div className="sector-child-bar">
+                              <i style={{ width: `${sector.total ? (child.total / sector.total) * 100 : 0}%`, background: color }} />
+                            </div>
+                            <div className="sector-child-meta">
+                              {sector.total ? Math.round((child.total / sector.total) * 100) : 0}% · {t('reports.txTotal', { count: child.count })}
+                            </div>
+                            {child.children.length > 0 && (
+                              <div className="sector-leaves">
+                                {child.children.map(leaf => (
+                                  <div key={leaf.name}>
+                                    <span>{leaf.name}</span>
+                                    <b>{money.fmt(leaf.total)}</b>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {open && sector.children.length === 0 && transactionList(sectorTransactions, 'sector-transactions')}
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
       </div>
 
-      <section className={`report-executive${dashboard.safeToSpend < 0 ? ' deficit' : ''}`}>
-        <div className="report-executive-main">
-          <div>
-            <span>{t('home.safeToSpend')}</span>
-            <b>{money.fmtCompactSigned(dashboard.safeToSpend)}</b>
-            <small>{t('reports.currentFinancialPosition')}</small>
+      {/* ===== Pemakaian anggaran =====
+          Anggaran selalu milik periode berjalan, jadi hanya tampil di rentang itu. */}
+      {range === 'activePeriod' && budgetRows.length > 0 && (
+        <>
+          <div className="sec">
+            <span className="t">{t('reports.budgetRealization')}</span>
+            <span className="daily-avg">{t('reports.budgetUsage', { percent: budgetUsage })}</span>
           </div>
-          <span className="report-executive-status">
-            {t(dashboard.safeToSpend >= 0 ? 'reports.surplus' : 'reports.deficit')}
-          </span>
-        </div>
-        <div className="report-executive-formula">
-          <div><span>{t('home.assets')}</span><b>{money.fmtCompactSigned(dashboard.assets)}</b></div>
-          <i>−</i>
-          <div>
-            <span>{t('home.cardBill')}</span>
-            <b className="negative">−{money.fmtCompact(dashboard.card.bill)}</b>
-            {cardBillParts && <small>{cardBillParts}</small>}
-          </div>
-          <i>−</i>
-          <div><span>{t('home.savings')}</span><b className="negative">−{money.fmtCompact(dashboard.reserved)}</b></div>
-          <i>−</i>
-          <div><span>{t('home.budgetLeft')}</span><b className="negative">−{money.fmtCompact(dashboard.budgetRemaining)}</b></div>
-          <i>=</i>
-          <div><span>{t('home.safeToSpend')}</span><b className={dashboard.safeToSpend >= 0 ? 'positive' : 'negative'}>{money.fmtCompactSigned(dashboard.safeToSpend)}</b></div>
-        </div>
-      </section>
-
-      <section className="report-metric-section report-real-flow">
-        <div className="report-metric-heading">
-          <div>
-            <span>{t('reports.realFlowSummary')}</span>
-            <small>{selectedRangeLabel}</small>
-          </div>
-          <p>{t('reports.realDefinition')}</p>
-        </div>
-        <div className="metric-grid report-metrics report-real-metrics">
-          <div className="metric-card m-real-in">
-            <span>{t('reports.actualIncome')}</span>
-            <b>{money.fmtCompact(actualIncome)}</b>
-            <small>{actualIncomeTransactions.length} {t('reports.txCount')}</small>
-          </div>
-          <div className="metric-card m-real-out">
-            <span>{t('reports.actualExpense')}</span>
-            <b>{money.fmtCompact(actualExpense)}</b>
-            <small>{actualExpenseTransactions.length} {t('reports.txCount')}</small>
-          </div>
-          <div className={`metric-card m-net${netCashflow < 0 ? ' negative-net' : ''}`}>
-            <span>{t('reports.realNet')}</span>
-            <b>{money.fmtCompactSigned(netCashflow)}</b>
-            <small>{t('reports.actualIncomeMinusExpense')}</small>
-          </div>
-        </div>
-      </section>
-
-      <section className="report-metric-section report-benefit-summary">
-        <div className="report-metric-heading">
-          <div>
-            <span>{t('reports.benefitSummary')}</span>
-            <small>{selectedRangeLabel}</small>
-          </div>
-          <p>{t('reports.benefitSummaryLead')}</p>
-        </div>
-        {expenses.length === 0 ? (
-          <div className="saving-empty">{t('reports.benefitNoExpense')}</div>
-        ) : (
-          <div className="benefit-card">
-            <div className="benefit-total">
-              <span>{t('reports.benefitRecordedTotal')}</span>
-              <b>{money.fmtCompact(spending)}</b>
+          <div className="breakdown-card">
+            <div className="report-total">
+              <span>{t('reports.budgetOf', { amount: money.fmt(totalBudget) })}</span>
+              <b>{money.fmt(usedBudget)}</b>
             </div>
-            <div className="benefit-stack" aria-label={t('reports.benefitSummary')}>
+            {projected != null && (
+              <div className={`projection-note${projected.total > totalBudget && totalBudget > 0 ? ' over' : ''}`}>
+                <span>{t('reports.projection')}</span>
+                <b>{money.fmt(projected.total)}</b>
+                <small>{projected.historicalCategories > 0
+                  ? t('reports.projectionHistory', { periods: projected.historicalPeriods })
+                  : t('reports.projectionBudgetFallback')}</small>
+              </div>
+            )}
+            {budgetRows.map((budget) => {
+              const usage = budget.allocated
+                ? Math.round((budget.spent / budget.allocated) * 100)
+                : 0;
+              return (
+                <div className="breakdown-row" key={budget.id}>
+                  <div className="breakdown-head">
+                    <b>{budget.category}</b>
+                    <strong>{money.fmt(budget.spent)}</strong>
+                  </div>
+                  <div className="breakdown-bar">
+                    <i
+                      className={budget.over ? 'over' : ''}
+                      style={{ width: `${Math.min(100, usage)}%` }}
+                    />
+                  </div>
+                  <div className="breakdown-meta">
+                    {usage}% ·{' '}
+                    {budget.over
+                      ? t('reports.budgetOver', { amount: money.fmt(-budget.remaining) })
+                      : t('reports.budgetLeft', { amount: money.fmt(budget.remaining) })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+
+      {/* ===== Dipakai untuk siapa ===== */}
+      {actualExpense > 0 && (
+        <>
+          <div className="sec"><span className="t">{t('reports.benefitSummary')}</span></div>
+          <div className="benefit-card">
+            <div className="benefit-stack" aria-hidden="true">
               {benefitRows.filter((row) => row.total > 0).map((row) => (
-                <i key={row.scope} style={{ width: `${(row.total / spending) * 100}%`, background: row.color }} />
+                <i key={row.scope} style={{ width: `${(row.total / actualExpense) * 100}%`, background: row.color }} />
               ))}
             </div>
             <div className="benefit-rows">
-              {benefitRows.map((row) => {
-                const share = spending ? Math.round((row.total / spending) * 100) : 0;
-                return (
-                  <div className="benefit-row" key={row.scope}>
-                    <span><i style={{ background: row.color }} />{row.label}</span>
-                    <b>{money.fmtCompact(row.total)}</b>
-                    <small>{row.count} {t('reports.txCount')} · {share}% {t('reports.ofSpending')}</small>
-                  </div>
-                );
-              })}
+              {benefitRows.map((row) => (
+                <div className="benefit-row" key={row.scope}>
+                  <span><i style={{ background: row.color }} />{row.label}</span>
+                  <b>{money.fmt(row.total)}</b>
+                  <small>{Math.round((row.total / actualExpense) * 100)}%</small>
+                </div>
+              ))}
             </div>
           </div>
-        )}
-      </section>
+        </>
+      )}
 
-      <div className="report-secondary-summary">
-        <section className="report-metric-section report-secondary-flow">
-          <div className="report-metric-heading compact">
-            <div>
-              <span>{t('reports.recordedFlow')}</span>
-              <small>{selectedRangeLabel}</small>
-            </div>
-            <p>{t('reports.grossFlowDefinition')}</p>
-          </div>
-          <div className="metric-grid report-metrics report-secondary-metrics">
-            <div className="metric-card m-in">
-              <span>{t('reports.income')}</span>
-              <b>{money.fmtCompact(cashIn)}</b>
-              <small>{t('reports.grossIncomeNote')}</small>
-            </div>
-            <div className="metric-card m-out">
-              <span>{t('reports.expense')}</span>
-              <b>{money.fmtCompact(cashOut)}</b>
-              <small>{t('reports.grossExpenseNote')}</small>
-            </div>
-          </div>
-        </section>
-
-        <section className="report-metric-section report-budget-summary">
-          <div className={`metric-card m-budget${remainingBudget < 0 ? ' over' : ''}`}>
-            <span>{t('reports.totalBudget')}</span>
-            <b>{money.fmtCompact(totalBudget)}</b>
-            <small>
-              {totalBudget
-                ? t('reports.budgetUsage', {
-                    percent: budgetUsage,
-                    remaining: money.fmtCompactSigned(remainingBudget),
-                  })
-                : t('reports.noActiveBudget')}
-            </small>
-          </div>
-        </section>
-      </div>
-
-      {/* ===== Kesehatan arus kas ===== */}
+      {/* ===== Tren saldo ===== */}
       <div className="sec">
-        <span className="t">{t('reports.cashflowHealth')}</span>
-        <span className="daily-avg">{selectedRangeLabel.toLowerCase()}</span>
-      </div>
-      <div className="health-card">
-        <div className="health-grid">
-          <div className={savingsRate != null && savingsRate < 0 ? 'negative' : ''}>
-            <span>{t('reports.savingsRate')}</span>
-            <b>{savingsRate == null ? '—' : `${savingsRate}%`}</b>
-            <small>{t('reports.savingsRateNote')}</small>
-          </div>
-          <div>
-            <span>{t('reports.dailyBurn')}</span>
-            <b>{money.fmtCompact(dailyAverage)}</b>
-            <small>{t('reports.dailyBurnNote', { days: selectedRangeDays })}</small>
-          </div>
-          <div>
-            <span>{t('reports.runway')}</span>
-            <b>{runway == null ? t('reports.runwayUnknown') : t('reports.runwayValue', { days: runway })}</b>
-            <small>{t('reports.runwayNote')}</small>
-          </div>
-          <div>
-            <span>{t('reports.noSpendDays')}</span>
-            <b>{freeDays}/{selectedRangeDays}</b>
-            <small>{t('reports.noSpendNote', { days: freeStreak })}</small>
-          </div>
-        </div>
-        <div className="compare-strip">
-          <span className="compare-title">{t('reports.vsPrevious')}</span>
-          <div className="compare-items">
-            {([
-              [t('reports.income'), cashIn, previousCashIn, true, false],
-              [t('reports.actualIncome'), actualIncome, previousActualIncomeTotal, true, false],
-              [t('reports.expense'), cashOut, previousCashOut, false, false],
-              [t('reports.actualExpense'), actualExpense, previousActualExpense, false, false],
-              // Arus kas bersih boleh negatif, jadi tandanya harus ikut tercetak —
-              // dua sisanya selalu ≥ 0 dan tidak perlu diberi tanda plus.
-              [t('reports.realNet'), netCashflow, previousNet, true, true],
-            ] as Array<[string, number, number, boolean, boolean]>)
-              .map(([label, current, previous, higherIsBetter, signed]) => {
-                const change = deltaPercent(current, previous);
-                // Naiknya pengeluaran bukan kabar baik, naiknya pemasukan iya — kelas
-                // warnanya mengikuti maknanya, bukan arah angkanya.
-                const tone = change == null || change === 0
-                  ? 'flat'
-                  : (change > 0) === higherIsBetter ? 'down' : 'up';
-                const show = (value: number) =>
-                  signed ? money.fmtCompactSigned(value) : money.fmtCompact(value);
-                return (
-                  <div className="compare-item" key={label}>
-                    <span>{label}</span>
-                    <div className="compare-value">
-                      <b>{show(current)}</b>
-                      <em className={tone}>{formatDelta(change)}</em>
-                    </div>
-                    <small>{t('reports.previousValue', { amount: show(previous) })}</small>
-                  </div>
-                );
-              })}
-          </div>
-        </div>
-      </div>
-
-      <div className="sec">
-        <span className="t">{t('reports.balanceTrend')} · {selectedRangeLabel.toLowerCase()}</span>
+        <span className="t">{t('reports.balanceTrend')}</span>
+        <span className="daily-avg">{t('reports.balanceTrendNote')}</span>
       </div>
       <div className="chart-card">
         <div className="ct">
-          <div>
-            <div className="cv">{money.fmtCompactSigned(endBalance)}</div>
-            <span className="chart-caption">{t('reports.rangeEndBalance')}</span>
-          </div>
-          <div className={`cd ${chartTone}`}><TrendUp />{trendSummary}</div>
+          <div className="cv">{money.fmtSigned(endBalance)}</div>
+          <div className={`cd ${chartTone}`}><TrendUp />{money.fmtSigned(trendChange)}</div>
         </div>
         <div className="chart">
           {hoveredChartPoint && hoveredChartBalance != null && (
@@ -807,36 +854,60 @@ export default function ReportsScreen() {
           </svg>
         </div>
         <div className="chart-axis">
+          <span>{t('reports.chartStart')}</span>
           {axisLabels.map(label => <span key={label.key}>{label.label}</span>)}
         </div>
+      </div>
+
+      {/* ===== Kebiasaan ===== */}
+      <div className="sec"><span className="t">{t('reports.cashflowHealth')}</span></div>
+      <div className="health-card">
+        <div className="health-grid">
+          <div>
+            <span>{t('reports.dailyBurn')}</span>
+            <b>{money.fmt(dailyAverage)}</b>
+          </div>
+          <div>
+            <span>{t('reports.noSpendDays')}</span>
+            <b>{t('reports.noSpendValue', { days: freeDays, total: countedDays })}</b>
+          </div>
+          <div className={savingsRate != null && savingsRate < 0 ? 'negative' : ''}>
+            <span>{t('reports.savingsRate')}</span>
+            <b>{savingsRate == null ? '—' : `${savingsRate}%`}</b>
+          </div>
+          <div>
+            <span>{t('reports.runway')}</span>
+            <b>{runway == null ? '—' : t('reports.runwayValue', { days: runway })}</b>
+          </div>
+        </div>
+        <p className="report-note">{t('reports.runwayNote', { amount: money.fmt(recentDailySpend) })}</p>
       </div>
 
       {/* ===== Pola hari dalam seminggu ===== */}
       <div className="sec">
         <span className="t">{t('reports.weekdayPattern')}</span>
-        <label className="weekday-filter">
-          <span>{t('reports.weekdayFilterLabel')}</span>
-          <span className="weekday-select-wrap">
-            <select
-              value={weekdayScope}
-              onChange={(event) => {
-                setWeekdayScope(event.target.value);
-                setOpenWeekday(null);
-              }}
-            >
-              <option value="all">{t('reports.weekdayFilterAll')}</option>
-              <option value="unbudgeted">{t('reports.weekdayFilterUnbudgeted')}</option>
-              {weekdayBudgetOptions.map(budget => (
-                <option value={`budget:${budget.id}`} key={budget.id}>
-                  {t('reports.weekdayFilterBudget', { name: budget.category })}
-                </option>
-              ))}
-            </select>
-            <Chevron />
-          </span>
-        </label>
+        <span className="daily-avg">{t('reports.weekdayAverageNote')}</span>
       </div>
       <div className="weekday-card">
+        <label className="weekday-filter">
+          <select
+            aria-label={t('reports.weekdayFilterLabel')}
+            value={weekdayScope}
+            onChange={(event) => {
+              setWeekdayScope(event.target.value);
+              setOpenWeekday(null);
+            }}
+          >
+            <option value="all">{t('reports.weekdayFilterAll')}</option>
+            <option value="unbudgeted">{t('reports.weekdayFilterUnbudgeted')}</option>
+            {weekdayBudgetOptions.map(budget => (
+              <option value={`budget:${budget.id}`} key={budget.id}>
+                {t('reports.weekdayFilterBudget', { name: budget.category })}
+              </option>
+            ))}
+          </select>
+          <Chevron />
+        </label>
         {weekdayExpenses.length === 0 ? (
           <div className="saving-empty">{t('reports.noData')}</div>
         ) : (
@@ -856,266 +927,39 @@ export default function ReportsScreen() {
                       onClick={() => setOpenWeekday(isOpen ? null : entry.weekday)}
                       aria-expanded={isOpen}
                     >
-                      <span className="weekday-name">{weekdayLabel(entry.weekday, locale)}</span>
+                      <span className="weekday-name">{weekdayLabel(entry.weekday, locale, true)}</span>
                       <span className="weekday-bar">
                         {/* Nol tidak boleh menyisakan isi apa pun: min-width pada .weekday-bar i
                             membuat 0 tetap tampil sebagai secuil garis, dan itu membantah
                             angka "Rp 0" di sebelahnya. */}
-                        {entry.total > 0 && (
-                          <i style={{ width: `${(entry.total / weekdayPeak) * 100}%` }} />
+                        {entry.average > 0 && (
+                          <i style={{ width: `${(entry.average / weekdayPeak) * 100}%` }} />
                         )}
                       </span>
-                      <span className="weekday-value">{money.fmtCompact(entry.total)}</span>
-                      <span className="weekday-count">
-                        {t('reports.weekdayTransactionAverage', {
-                          count: entry.count,
-                          amount: money.fmt(entry.count ? Math.round(entry.total / entry.count) : 0),
-                        })}
-                      </span>
+                      <span className="weekday-value">{entry.occurrences > 0 ? money.fmt(entry.average) : '—'}</span>
                       <Chevron className="weekday-caret" />
                     </button>
-                    {isOpen && (
-                      <div className="weekday-details budget-transactions">
-                        {dayTransactions.length === 0 ? (
-                          <span className="budget-transactions-empty">{t('reports.noData')}</span>
-                        ) : dayTransactions.map((transaction) => {
-                          const date = new Date(transaction.date);
-                          const category = transactionPath(transaction).at(-1) ?? t('reports.uncategorized');
-                          const name = transaction.merchant || transaction.note || category;
-                          return (
-                            <button
-                              type="button"
-                              className="budget-transaction"
-                              key={transaction.id}
-                              onClick={() => ui.openItem(name, 'transaksi', transaction.id)}
-                            >
-                              <span>
-                                <b>{name}</b>
-                                <small>{date.toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric' })} · {category}</small>
-                              </span>
-                              <b className="negative">−{money.fmt(transaction.amount)}</b>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
+                    {isOpen && transactionList(dayTransactions, 'weekday-details')}
                   </div>
                 );
               })}
             </div>
             <div className="weekday-summary">
-              <div>
-                <span>{t('reports.priciestWeekday')}</span>
-                <b>{priciestWeekday ? weekdayLabel(priciestWeekday.weekday, locale, true) : '—'}</b>
-                <small>{money.fmtCompact(priciestWeekday?.total ?? 0)}</small>
-              </div>
-              <div>
-                <span>{t('reports.leanestWeekday')}</span>
-                <b>{leanestWeekday ? weekdayLabel(leanestWeekday.weekday, locale, true) : '—'}</b>
-                <small>{money.fmtCompact(leanestWeekday?.total ?? 0)}</small>
-              </div>
-              <div>
-                <span>{t('reports.weekendGap')}</span>
-                <b>{formatDelta(weekendGap)}</b>
-                <small>{money.fmtCompact(weekendAverage)} vs {money.fmtCompact(workdayAverage)}</small>
-              </div>
+              <div><span>{t('reports.workdays')}</span><b>{workdayAverage == null ? '—' : money.fmt(workdayAverage)}</b></div>
+              <div><span>{t('reports.weekend')}</span><b>{weekendAverage == null ? '—' : money.fmt(weekendAverage)}</b></div>
             </div>
           </>
         )}
         {excludedExpenses.length > 0 && (
-          <div className="weekday-note">
-            {t('reports.weekdayExcluded', {
-              count: excludedExpenses.length,
-              amount: money.fmtCompact(excludedTotal),
-            })}
-          </div>
+          <p className="report-note">
+            {t('reports.weekdayExcluded', { count: excludedExpenses.length })} · {money.fmt(excludedTotal)}
+            <br />{t('reports.weekdayExcludedWhat')}
+          </p>
         )}
       </div>
 
-      {/* ===== Kategori bertingkat ===== */}
-      <div className="sec">
-        <span className="t">{t('reports.sectorBreakdown')}</span>
-        <span className="daily-avg">{t('reports.sectorHint')}</span>
-      </div>
-      <div className="filter-pills sub-filter flow-toggle">
-        {([['expense', t('reports.expense')], ['actualExpense', t('reports.actualExpense')], ['income', t('reports.income')], ['actualIncome', t('reports.actualIncome')]] as Array<[Flow, string]>)
-          .map(([value, label]) => (
-            <button
-              key={value}
-              className={flow === value ? 'on' : ''}
-              onClick={() => { setFlow(value); setOpenSector(null); }}
-            >
-              {label}
-              <span className="pill-count">
-                {value === 'expense'
-                  ? expenses.length
-                  : value === 'actualExpense'
-                    ? actualExpenseTransactions.length
-                    : value === 'actualIncome' ? actualIncomeTransactions.length : incomeTransactions.length}
-              </span>
-            </button>
-          ))}
-      </div>
-      <div className="category-report-card">
-        {sectors.length === 0 ? (
-          <div className="saving-empty">
-            {expenseFlow ? t('reports.noData') : t('reports.noIncomeData')}
-          </div>
-        ) : (
-          <>
-            <div className="category-report-overview">
-              <div>
-                <span>{t('reports.largestCategory')}</span>
-                <b>{topSector.name}</b>
-                <small>
-                  {money.fmtCompact(topSector.total)} · {flowTotal
-                    ? Math.round((topSector.total / flowTotal) * 100)
-                    : 0}%
-                </small>
-              </div>
-              <div>
-                <span>{t('reports.activeCategories')}</span>
-                <b>{activeCategoryCount}</b>
-                <small>{flowTransactions.length} {t('reports.txCount')}</small>
-              </div>
-            </div>
-            <div className="category-distribution" aria-label={t('reports.categoryDistribution')}>
-              {sectors.slice(0, 8).map((sector, index) => (
-                <i
-                  key={sector.name}
-                  style={{
-                    width: `${flowTotal ? (sector.total / flowTotal) * 100 : 0}%`,
-                    background: CATEGORY_COLORS[index % CATEGORY_COLORS.length],
-                  }}
-                  title={`${sector.name}: ${money.fmt(sector.total)}`}
-                />
-              ))}
-              {otherSectorTotal > 0 && (
-                <i
-                  className="other"
-                  style={{ width: `${(otherSectorTotal / flowTotal) * 100}%` }}
-                  title={`${t('reports.otherCategories')}: ${money.fmt(otherSectorTotal)}`}
-                />
-              )}
-            </div>
-            <div className="sector-list">
-              {sectors.map((sector, index) => {
-                const color = CATEGORY_COLORS[index % CATEGORY_COLORS.length];
-                const share = flowTotal ? Math.round((sector.total / flowTotal) * 100) : 0;
-                const change = deltaPercent(sector.total, previousSectorTotals.get(sector.name) ?? 0);
-                // Untuk pengeluaran, naik itu buruk; untuk pemasukan sebaliknya.
-                const tone = change == null
-                  ? 'new'
-                  : change === 0
-                    ? 'flat'
-                    : (change > 0) === !expenseFlow ? 'down' : 'up';
-                const sectorTransactions = flowTransactions
-                  .filter(transaction => (transactionPath(transaction)[0] ?? t('reports.uncategorized')) === sector.name)
-                  .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-                // Piutang tidak memiliki turunan kategori, tetapi detail transaksinya
-                // tetap perlu dapat dibuka agar nominal totalnya bisa ditelusuri.
-                const expandable = sector.children.length > 0 || sectorTransactions.length > 0;
-                const open = expandable && openSector === sector.name;
-                return (
-                  <div className={`sector${open ? ' open' : ''}`} key={sector.name}>
-                    <button
-                      type="button"
-                      className="sector-head"
-                      aria-expanded={expandable ? open : undefined}
-                      onClick={() => expandable && setOpenSector(open ? null : sector.name)}
-                    >
-                      <span className="category-rank" style={{ background: color }}>{index + 1}</span>
-                      <span className="sector-main">
-                        <span className="category-report-head">
-                          <b>{sector.name}</b>
-                          <strong>{money.fmt(sector.total)}</strong>
-                        </span>
-                        <span className="category-report-meta">
-                          <span>{share}% {expenseFlow ? t('reports.ofSpending') : t('reports.ofIncome')}</span>
-                          <span>{sector.count} {t('reports.txCount')}</span>
-                          {sector.children.length > 0 && (
-                            <span>{t('reports.subcategoryCount', { count: sector.children.length })}</span>
-                          )}
-                          <em className={tone}>{formatDelta(change)}</em>
-                        </span>
-                        <span className="category-share-bar">
-                          <i style={{ width: `${share}%`, background: color }} />
-                        </span>
-                      </span>
-                      {expandable && <Chevron className="sector-caret" />}
-                    </button>
-                    {open && sector.children.length > 0 && (
-                      <div className="sector-children">
-                        {sector.children.map((child) => {
-                          const childShare = sector.total
-                            ? Math.round((child.total / sector.total) * 100)
-                            : 0;
-                          return (
-                            <div className="sector-child" key={child.name}>
-                              <div className="sector-child-head">
-                                <b>{child.name}</b>
-                                <span>{money.fmtCompact(child.total)}</span>
-                                <em>{childShare}%</em>
-                              </div>
-                              <div className="sector-child-bar">
-                                <i style={{ width: `${childShare}%`, background: color }} />
-                              </div>
-                              <div className="sector-child-meta">
-                                {child.count} {t('reports.txCount')} · {t('reports.avgShort')}{' '}
-                                {money.fmtCompact(Math.round(child.total / child.count))} · {childShare}%{' '}
-                                {t('reports.ofSector')}
-                              </div>
-                              {child.children.length > 0 && (
-                                <div className="sector-leaves">
-                                  {child.children.map(leaf => (
-                                    <span key={leaf.name}>
-                                      {leaf.name}
-                                      <b>{money.fmtCompact(leaf.total)}</b>
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                    {open && sector.children.length === 0 && (
-                      <div className="sector-transactions budget-transactions">
-                        {sectorTransactions.map((transaction) => {
-                          const category = transactionPath(transaction).at(-1) ?? t('reports.uncategorized');
-                          const name = transaction.merchant || transaction.note || category;
-                          return (
-                            <button
-                              type="button"
-                              className="budget-transaction"
-                              key={transaction.id}
-                              onClick={() => ui.openItem(name, 'transaksi', transaction.id)}
-                            >
-                              <span>
-                                <b>{name}</b>
-                                <small>
-                                  {new Date(transaction.date).toLocaleDateString(locale, {
-                                    day: 'numeric', month: 'short', year: 'numeric',
-                                  })} · {category}
-                                </small>
-                              </span>
-                              <b className="negative">−{money.fmt(transaction.amount)}</b>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </>
-        )}
-      </div>
-
-      {/* ===== Sumber dana ===== */}
       <div className="report-columns">
+        {/* ===== Sumber dana ===== */}
         <div>
           <div className="sec"><span className="t">{t('reports.walletBreakdown')}</span></div>
           <div className="breakdown-card">
@@ -1125,114 +969,45 @@ export default function ReportsScreen() {
               <div className="breakdown-row" key={slice.key}>
                 <div className="breakdown-head">
                   <b>{walletNames.get(slice.key) ?? t('reports.uncategorized')}</b>
-                  <strong>{money.fmtCompact(slice.total)}</strong>
+                  <strong>{money.fmt(slice.total)}</strong>
                 </div>
                 <div className="breakdown-bar">
                   <i style={{ width: `${(slice.total / walletPeak) * 100}%` }} />
                 </div>
                 <div className="breakdown-meta">
-                  {slice.count} {t('reports.txCount')} · {spending
-                    ? Math.round((slice.total / spending) * 100)
-                    : 0}% {t('reports.ofSpending')}
+                  {spending ? Math.round((slice.total / spending) * 100) : 0}% · {t('reports.txTotal', { count: slice.count })}
                 </div>
               </div>
             ))}
           </div>
         </div>
-      </div>
 
-      {/* ===== Kartu kredit ===== */}
-      <div className="sec"><span className="t">{t('reports.creditInsights')}</span></div>
-      <div className="transaction-insight-card">
-        {creditWallets.length === 0 ? (
-          <div className="saving-empty">{t('reports.noCreditInsight')}</div>
-        ) : (
-          <>
-            <div className="transaction-insight-feature">
-              <span>{t('home.cardBill')}</span>
-              <div>
-                <b>{cardBillParts || t('wallets.cardBillEmpty')}</b>
-                <strong>{money.fmt(dashboard.card.bill)}</strong>
+        <div>
+          {/* ===== Kartu kredit ===== */}
+          {creditWallets.length > 0 && (
+            <>
+              <div className="sec"><span className="t">{t('reports.creditInsights')}</span></div>
+              <div className="report-lines">
+                <div><span>{t('home.cardBill')}</span><b>{money.fmt(dashboard.card.bill)}</b></div>
+                <div><span>{t('reports.creditSpending')}</span><b>{money.fmt(creditSpending)}</b></div>
+                <div><span>{t('reports.creditPayments')}</span><b>{money.fmt(creditPaymentsTotal)}</b></div>
+                <div><span>{t('reports.creditUnbilled')}</span><b>{money.fmt(dashboard.card.installmentUnbilled)}</b></div>
+                <div><span>{t('wallets.cardAvailable')}</span><b>{money.fmt(dashboard.card.available)}</b></div>
               </div>
-            </div>
-            <div className="transaction-insight-grid wide credit-insight-grid credit-insight-count-4">
-              <div>
-                <span>{t('reports.creditSpending')}</span>
-                <b>{money.fmtCompact(creditSpending)}</b>
-                <small>{creditExpenses.length} {t('reports.txCount')} · {selectedRangeLabel}</small>
-              </div>
-              <div>
-                <span>{t('reports.creditPayments')}</span>
-                <b>{money.fmtCompact(creditPaymentsTotal)}</b>
-                <small>{creditPayments.length} {t('reports.txCount')} · {selectedRangeLabel}</small>
-              </div>
-              <div>
-                <span>{t('reports.creditUnbilled')}</span>
-                <b>{money.fmtCompact(dashboard.card.installmentUnbilled)}</b>
-                <small>{t('installments.activeCount', { n: activeInstallmentCount })}</small>
-              </div>
-              <div>
-                <span>{t('wallets.cardAvailable')}</span>
-                <b>{money.fmtCompact(dashboard.card.available)}</b>
-                <small>{t('wallets.cardDebtOfLimit', {
-                  debt: money.fmtCompact(dashboard.card.debt),
-                  limit: money.fmtCompact(dashboard.card.limit),
-                })}</small>
-              </div>
-            </div>
-          </>
-        )}
-      </div>
+            </>
+          )}
 
-      {/* ===== Realisasi anggaran ===== */}
-      {budgetRows.length > 0 && (
-        <>
+          {/* ===== Semua uang masuk & keluar ===== */}
           <div className="sec">
-            <span className="t">{t('reports.budgetRealization')}{dashboard.period ? ` · ${dashboard.period.alias}` : ''}</span>
-            <span className="daily-avg">{budgetUsage}% {t('reports.ofAllocation')}</span>
+            <span className="t">{t('reports.recordedFlow')}</span>
+            <span className="daily-avg">{t('reports.grossFlowDefinition')}</span>
           </div>
-          <div className="breakdown-card">
-            {projected != null && (
-              <div className={`projection-note${projected.total > totalBudget && totalBudget > 0 ? ' over' : ''}`}>
-                <span>{t('reports.projection')}</span>
-                <b>{money.fmtCompact(projected.total)}</b>
-                <small>{projected.historicalCategories > 0
-                  ? t('reports.projectionHistory', {
-                    periods: projected.historicalPeriods,
-                    categories: projected.historicalCategories,
-                    fallback: projected.fallbackCategories,
-                  })
-                  : t('reports.projectionBudgetFallback')}</small>
-              </div>
-            )}
-            {budgetRows.map((budget) => {
-              const usage = budget.allocated
-                ? Math.round((budget.spent / budget.allocated) * 100)
-                : 0;
-              return (
-                <div className="breakdown-row" key={budget.id}>
-                  <div className="breakdown-head">
-                    <b>{budget.category}</b>
-                    <strong>{money.fmtCompact(budget.spent)} / {money.fmtCompact(budget.allocated)}</strong>
-                  </div>
-                  <div className="breakdown-bar">
-                    <i
-                      className={budget.over ? 'over' : ''}
-                      style={{ width: `${Math.min(100, usage)}%` }}
-                    />
-                  </div>
-                  <div className="breakdown-meta">
-                    {usage}% ·{' '}
-                    {budget.over
-                      ? t('reports.budgetOver', { amount: money.fmtCompact(-budget.remaining) })
-                      : t('reports.budgetLeft', { amount: money.fmtCompact(budget.remaining) })}
-                  </div>
-                </div>
-              );
-            })}
+          <div className="report-lines">
+            <div><span>{t('reports.grossIn')}</span><b>{money.fmt(cashIn)}</b></div>
+            <div><span>{t('reports.grossOut')}</span><b>{money.fmt(cashOut)}</b></div>
           </div>
-        </>
-      )}
+        </div>
+      </div>
     </>
   );
 }

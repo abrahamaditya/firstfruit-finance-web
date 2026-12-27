@@ -60,14 +60,42 @@ export function createMemoryRepositories(): DataRepositories {
       update: (id, patch) => periods.update(id, patch),
       async remove(id) {
         const draft = await periods.get(id);
-        if (!draft || draft.status !== 'draft') throw new Error('Hanya draft periode yang dapat dihapus');
+        if (!draft || draft.status !== 'draft') throw new Error('Hanya draf yang bisa dihapus');
         const periodBudgets = (await budgets.list()).filter((budget) => budget.periodId === id);
         await Promise.all(periodBudgets.map((budget) => budgets.remove(budget.id)));
         await periods.remove(id);
       },
     },
     subscriptions,
-    receivables,
+    receivables: {
+      list: () => receivables.list(),
+      get: (id) => receivables.get(id),
+      create: (item) => receivables.create(item),
+      update: (id, patch) => receivables.update(id, patch),
+      // Sama dengan `delete_receivable`: transaksinya tetap, sisanya jadi pengeluaran.
+      async remove(id) {
+        const receivable = await receivables.get(id);
+        if (!receivable || receivable.settled) throw new Error('Piutang ini sudah lunas atau dihapus');
+        const paid = receivable.paid ?? 0;
+        const source = receivable.sourceTransactionId
+          ? await transactions.get(receivable.sourceTransactionId)
+          : null;
+        if (source?.owedAmount) {
+          await transactions.update(source.id, {
+            owedAmount: paid || undefined,
+            isReceivable: paid > 0 || undefined,
+            ...(source.owedAmount === source.amount
+              ? { labels: ['Giving', 'Social'], benefitScope: 'other' as const }
+              : {}),
+          });
+        }
+        if (source && paid > 0) {
+          await receivables.update(id, { amount: paid, settled: true, status: 'settled' });
+        } else {
+          await receivables.remove(id);
+        }
+      },
+    },
     plans,
     savings,
     reminders,
@@ -101,15 +129,15 @@ export function createMemoryRepositories(): DataRepositories {
       },
       async openPeriod(periodId) {
         const target = await periods.get(periodId);
-        if (!target || target.status !== 'draft') throw new Error('Periode draft tidak ditemukan');
+        if (!target || target.status !== 'draft') throw new Error('Draf ini sudah dibuka atau dihapus');
         const hasOpen = (await periods.list()).some((period) => period.status === 'open');
-        if (hasOpen) throw new Error('Tutup periode berjalan sebelum membuka periode ini');
+        if (hasOpen) throw new Error('Tutup dulu periode yang sedang berjalan');
         const overlapsArchive = (await periods.list()).some((period) =>
           period.status === 'closed'
           && +new Date(period.start) <= +new Date(target.end)
           && +new Date(period.end) >= +new Date(target.start),
         );
-        if (overlapsArchive) throw new Error('Sesuaikan tanggal draft karena bertumpang tindih dengan periode yang ditutup');
+        if (overlapsArchive) throw new Error('Tanggal draf bertabrakan dengan periode yang sudah ditutup');
         await periods.update(periodId, { closed: false, status: 'open' });
         await carryCreditBills();
       },
@@ -118,7 +146,7 @@ export function createMemoryRepositories(): DataRepositories {
         if (options.targetDraftId) {
           const draft = await periods.get(options.targetDraftId);
           if (!closed || !draft || draft.status !== 'draft' || +new Date(draft.start) <= +new Date(closed.end)) {
-            throw new Error('Periode draft berikutnya tidak valid');
+            throw new Error('Draf harus dimulai setelah periode ini');
           }
           await periods.update(periodId, { closed: true, status: 'closed' });
           await periods.update(draft.id, { closed: false, status: 'open' });

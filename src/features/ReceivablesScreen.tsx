@@ -1,8 +1,9 @@
 'use client';
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useUI, useMoney, useT } from '../components/AppShell';
 import { useReceivables, useTransactions, useWallets } from '../application/hooks';
-import { Check, Info, Plus, Up } from '../components/ui/icons';
+import { Check, Info, Plus } from '../components/ui/icons';
 import { useRepositories } from '../infrastructure/RepositoryProvider';
 
 type SettlementDraft = {
@@ -41,7 +42,13 @@ export default function ReceivablesScreen() {
     transactions.filter(tx => tx.settlesReceivableId).map(tx => [tx.settlesReceivableId as string, tx]),
   );
   const fmtDate = (iso?: string) =>
-    iso ? new Date(iso).toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+    iso ? new Date(iso).toLocaleDateString(locale, { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+  // Dikelompokkan menurut tanggal lunas, jadi tiap barisnya cukup menyebut siapa, apa, berapa.
+  const settledByDate = new Map<string, typeof settled>();
+  [...active.filter(r => done.includes(r.id)), ...settled].forEach((record) => {
+    const date = fmtDate(record.settledAt ?? (done.includes(record.id) ? new Date().toISOString() : undefined));
+    settledByDate.set(date, [...(settledByDate.get(date) ?? []), record]);
+  });
 
   const openSettlement = (id: string, person: string, amount: number) => {
     const walletId = destinationWallets.find(wallet => wallet.id === ui.prefs.defaultWalletId)?.id
@@ -74,7 +81,7 @@ export default function ReceivablesScreen() {
       ui.refresh();
       ui.notify(t('piutang.settledToast', { name: settlement.person }));
     } catch (caught) {
-      ui.notify(caught instanceof Error ? caught.message : 'Pelunasan piutang gagal');
+      ui.notify(caught instanceof Error ? caught.message : 'Pelunasan gagal dicatat. Coba lagi.');
     } finally {
       setSettling(false);
     }
@@ -96,19 +103,15 @@ export default function ReceivablesScreen() {
         const paid = r.paid ?? 0;
         const left = r.amount - paid;
         return (
-          <div className="row" key={r.id} onClick={() => ui.openItem(r.person, 'piutang', r.id)}>
+          <div className="row debt" key={r.id} onClick={() => ui.openItem(r.person, 'piutang', r.id)}>
             <div className="lg" style={{ background: '#2F4858' }}>{r.person[0]}</div>
-            <div className="mid">
-              <div className="t1">{r.person}</div>
-              <div className="t2">
-                {r.source}
-                {paid > 0 && <span className="chip">{t('piutang.partial', { paid: money.fmtCompact(paid) })}</span>}
-              </div>
-            </div>
-            <div className="r">
-              <div className="val">{money.fmt(left)}</div>
+            <div className="t1">{r.person}</div>
+            <div className="val">{money.fmt(left)}</div>
+            <div className="t2">{r.source}</div>
+            <div className="debt-foot">
+              {paid > 0 && <span className="chip">{t('piutang.partial', { paid: money.fmtCompact(paid) })}</span>}
               <button className="settle" onClick={(e) => { e.stopPropagation(); openSettlement(r.id, r.person, left); }}>
-                {t('piutang.settle')}
+                <Check />{t('piutang.settle')}
               </button>
             </div>
           </div>
@@ -116,25 +119,24 @@ export default function ReceivablesScreen() {
       })}
 
       <div className="sec"><span className="t">{t('piutang.paid')}</span></div>
-      {[...settled, ...active.filter(r => done.includes(r.id))].map(r => {
-        const tx = settlingTx.get(r.id);
-        return (
-          <div className="row done" key={r.id} onClick={() => tx && ui.openItem(tx.note || tx.labels.at(-1) || '', 'transaksi', tx.id)}>
-            <div className="lg" style={{ background: 'var(--ink-faint)' }}>{r.person[0]}</div>
-            <div className="mid">
-              <div className="t1">{r.person}</div>
-              <div className="t2">
-                {r.source}
-                {/* Kalau lunasnya karena sebuah transaksi pemasukan, tunjukkan tautannya. */}
-                {tx && <span className="chip"><Up /> {tx.note}</span>}
-                {r.settledAt && <span className="chip">{fmtDate(r.settledAt)}</span>}
+      {[...settledByDate].map(([date, records]) => (
+        <React.Fragment key={date}>
+          {date && <div className="tx-day">{date}</div>}
+          {records.map(r => {
+            const tx = settlingTx.get(r.id);
+            return (
+              <div className="row debt done" key={r.id} onClick={() => tx && ui.openItem(tx.note || tx.labels.at(-1) || '', 'transaksi', tx.id)}>
+                <div className="lg" style={{ background: 'var(--ink-faint)' }}>{r.person[0]}</div>
+                <div className="t1">{r.person}</div>
+                <div className="val">{money.fmt(r.amount)}</div>
+                <div className="t2">{r.source}</div>
               </div>
-            </div>
-            <div className="r"><div className="val">{money.fmt(r.amount)}</div></div>
-          </div>
-        );
-      })}
-      {settlement && (
+            );
+          })}
+        </React.Fragment>
+      ))}
+      {/* Dipasang di body: di dalam .page, latarnya hanya menutup kolom isi. */}
+      {settlement && createPortal(
         <div className="settlement-scrim" onClick={() => !settling && setSettlement(null)}>
           <section
             className="settlement-dialog"
@@ -189,7 +191,8 @@ export default function ReceivablesScreen() {
               </div>
             </form>
           </section>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );

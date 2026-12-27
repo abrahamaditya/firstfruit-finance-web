@@ -18,41 +18,16 @@ import { transactionEditMode } from '../../core/domain/transaction-edit';
 import { CREDIT_CARD_PAYMENT_TAG } from '../../core/domain/transaction-tags';
 import { addDays, dayKey } from '../../core/domain/calendar';
 import { installmentCarryNote, installmentChargesBetween } from '../../core/domain/credit-card';
+import { walletProduct } from '../../core/wallet-products';
+import { describeDbError } from './error-messages';
 
 type DbRow = Record<string, any>;
 
 const idempotencyKey = () => crypto.randomUUID();
 const amount = (value: unknown) => Number(value ?? 0);
 
-// Pesan database yang bisa ditemui pengguna saat menyimpan atau menghapus transaksi.
-const DB_MESSAGES: Record<string, string> = {
-  'Posted transaction not found': 'transaksi ini sudah diubah atau dihapus. Muat ulang halaman.',
-  'Only a posted transaction in the open period can be reversed':
-    'transaksi ini ada di periode yang sudah ditutup, jadi tidak bisa diubah atau dihapus.',
-  'Transaction date is outside the open period': 'tanggalnya harus berada di dalam periode yang sedang berjalan.',
-  'Cannot reverse a transaction whose receivable already has payments':
-    'piutang dari transaksi ini sudah ada pembayarannya. Hapus dulu transaksi pelunasannya.',
-  'Receivable is unavailable': 'piutang yang dipilih sudah lunas atau dihapus.',
-  'Payment exceeds remaining receivable or receivable is unavailable': 'nominalnya melebihi sisa piutang.',
-  'Receivable expense requires a debtor name': 'nama pihak yang berutang wajib diisi.',
-  'Source wallet not found': 'dompet asal sudah diarsipkan. Pilih dompet lain.',
-  'Destination wallet not found': 'dompet tujuan sudah diarsipkan. Pilih dompet lain.',
-  'Budget does not belong to the active period': 'anggaran yang dipilih bukan milik periode berjalan.',
-  'Reserved savings exceed destination wallet balance': 'dana tabungan melebihi saldo dompet tujuan.',
-  'Total payable cannot change after installments have been allocated to card payments':
-    'total cicilan tidak bisa diubah karena sudah ada pembayarannya.',
-  'Installment allocations exceed the credit-card payment amount':
-    'total cicilan yang dialokasikan melebihi nominal pembayaran.',
-  'Selected installment is unavailable for this credit card': 'cicilan yang dipilih bukan dari kartu ini.',
-  'Completed installments must be at least zero and lower than the tenor':
-    'angsuran yang sudah lunas harus 0 sampai tenor − 1.',
-  'Credit-card wallet is unavailable': 'kartu kredit tujuan sudah diarsipkan. Pilih kartu lain.',
-  'Monthly pricing must equal the recorded monthly amount times tenor':
-    'harga barang ditambah bunga harus sama dengan cicilan per bulan × tenor.',
-};
-
 function throwIfError(error: { message: string } | null, context: string) {
-  if (error) throw new Error(`${context}: ${DB_MESSAGES[error.message] ?? error.message}`);
+  if (error) throw new Error(describeDbError(context, error.message));
 }
 
 function transactionNature(value: string): Transaction['nature'] {
@@ -77,9 +52,12 @@ const allocationKey = (item: Pick<Transaction, 'creditPaymentInstallments'>) =>
     .join();
 
 function mapWallet(row: DbRow): Wallet {
+  // Nama dari katalog produk mengikuti penulisan katalog, termasuk dompet yang dibuat
+  // saat penulisannya masih berbeda.
+  const productName = walletProduct(row.medium, row.institution_name ?? undefined)?.label;
   return {
     id: row.id,
-    name: row.name,
+    name: productName?.toLowerCase() === String(row.name).toLowerCase() ? productName! : row.name,
     kind: row.wallet_class === 'liability' ? 'credit' : 'debit',
     medium: row.medium,
     bank: row.institution_name ?? undefined,
@@ -248,7 +226,7 @@ export function createSupabaseRepositories(
       .eq('workspace_id', workspaceId)
       .eq('status', 'open')
       .single();
-    throwIfError(error, 'Gagal mengambil periode aktif');
+    throwIfError(error, 'Periode berjalan gagal dimuat');
     return data!.id as string;
   }
 
@@ -256,7 +234,7 @@ export function createSupabaseRepositories(
     if (!periodId) return false;
     const { data, error } = await supabase.from('budget_periods').select('status')
       .eq('workspace_id', workspaceId).eq('id', periodId).maybeSingle();
-    throwIfError(error, 'Gagal memeriksa periode transaksi');
+    throwIfError(error, 'Periode transaksi gagal dimuat');
     return data?.status === 'open';
   }
 
@@ -280,7 +258,7 @@ export function createSupabaseRepositories(
       };
 
       const { data: existing, error: findError } = await findNode();
-      throwIfError(findError, 'Gagal mencari kategori');
+      throwIfError(findError, 'Kategori gagal dimuat');
       if (existing) {
         parentId = existing.id as string;
         continue;
@@ -301,11 +279,11 @@ export function createSupabaseRepositories(
         .single();
       if (error?.message.toLowerCase().includes('duplicate')) {
         const { data: raced, error: racedError } = await findNode();
-        throwIfError(racedError, 'Gagal mencari kategori');
-        if (!raced) throw new Error(`Gagal membuat kategori: ${error.message}`);
+        throwIfError(racedError, 'Kategori gagal dimuat');
+        if (!raced) throw new Error(describeDbError('Kategori gagal dibuat', error.message));
         parentId = raced.id as string;
       } else {
-        throwIfError(error, 'Gagal membuat kategori');
+        throwIfError(error, 'Kategori gagal dibuat');
         parentId = data!.id as string;
       }
     }
@@ -321,7 +299,7 @@ export function createSupabaseRepositories(
         .eq('workspace_id', workspaceId)
         .eq('id', item.toWalletId)
         .single();
-      throwIfError(error, 'Gagal memeriksa wallet tujuan');
+      throwIfError(error, 'Dompet tujuan gagal dimuat');
       if (data?.wallet_class === 'liability') dbType = 'credit_payment';
     }
     return {
@@ -371,7 +349,7 @@ export function createSupabaseRepositories(
   /** `reason` menjadi catatan jurnal penyesuaian saldo bila saldo ikut berubah. */
   async function updateWallet(id: string, patch: Partial<Wallet>, reason?: string): Promise<Wallet> {
     const before = await wallets.get(id);
-    if (!before) throw new Error('Wallet tidak ditemukan');
+    if (!before) throw new Error('Dompet ini sudah diarsipkan. Muat ulang halaman.');
     const payload = {
       workspace_id: workspaceId,
       wallet_id: id,
@@ -392,7 +370,7 @@ export function createSupabaseRepositories(
       reason: reason ?? `Penyesuaian saldo ${patch.name ?? before.name}`,
     };
     const { error } = await supabase.rpc('update_wallet_with_network', { p_payload: payload });
-    throwIfError(error, 'Gagal memperbarui wallet');
+    throwIfError(error, 'Dompet gagal diubah');
     return (await wallets.get(id))!;
   }
 
@@ -402,14 +380,14 @@ export function createSupabaseRepositories(
         .from('wallets').select('*')
         .eq('workspace_id', workspaceId).is('archived_at', null)
         .order('created_at');
-      throwIfError(error, 'Gagal memuat wallet');
+      throwIfError(error, 'Dompet gagal dimuat');
       return (data ?? []).map(mapWallet);
     },
     async get(id) {
       const { data, error } = await supabase
         .from('wallets').select('*')
         .eq('workspace_id', workspaceId).eq('id', id).maybeSingle();
-      throwIfError(error, 'Gagal memuat wallet');
+      throwIfError(error, 'Dompet gagal dimuat');
       return data ? mapWallet(data) : null;
     },
     async create(item) {
@@ -432,7 +410,7 @@ export function createSupabaseRepositories(
           card_network: item.cardNetwork ?? null,
         },
       });
-      throwIfError(error, 'Gagal membuat wallet');
+      throwIfError(error, 'Dompet gagal dibuat');
       return (await wallets.get(data as string))!;
     },
     update: (id, patch) => updateWallet(id, patch),
@@ -441,7 +419,7 @@ export function createSupabaseRepositories(
         .from('wallets').select('id')
         .eq('workspace_id', workspaceId).eq('wallet_class', 'asset')
         .is('archived_at', null).neq('id', id).limit(1);
-      throwIfError(candidateError, 'Gagal mencari wallet tujuan');
+      throwIfError(candidateError, 'Dompet tujuan gagal dimuat');
       const { error } = await supabase.rpc('archive_wallet', {
         p_payload: {
           workspace_id: workspaceId,
@@ -450,7 +428,7 @@ export function createSupabaseRepositories(
           idempotency_key: idempotencyKey(),
         },
       });
-      throwIfError(error, 'Gagal mengarsipkan wallet');
+      throwIfError(error, 'Dompet gagal diarsipkan');
     },
   };
 
@@ -467,7 +445,7 @@ export function createSupabaseRepositories(
           .order('created_at', { ascending: false })
           .order('id', { ascending: false })
           .range(offset, offset + pageSize - 1);
-        throwIfError(error, 'Gagal memuat transaksi');
+        throwIfError(error, 'Transaksi gagal dimuat');
         all.push(...(data ?? []).map(mapTransaction));
         if ((data ?? []).length < pageSize) break;
       }
@@ -477,7 +455,7 @@ export function createSupabaseRepositories(
       const { data, error } = await supabase
         .from('v_transactions').select('*')
         .eq('workspace_id', workspaceId).eq('id', id).maybeSingle();
-      throwIfError(error, 'Gagal memuat transaksi');
+      throwIfError(error, 'Transaksi gagal dimuat');
       if (!data) return null;
       const transaction = mapTransaction(data);
       if (data.type === 'credit_payment') {
@@ -486,7 +464,7 @@ export function createSupabaseRepositories(
           .select('installment_transaction_id, installments_paid')
           .eq('workspace_id', workspaceId)
           .eq('payment_transaction_id', id);
-        throwIfError(allocationError, 'Gagal memuat alokasi cicilan');
+        throwIfError(allocationError, 'Cicilan gagal dimuat');
         transaction.creditPaymentInstallments = (allocations ?? []).map((allocation) => ({
           installmentTransactionId: allocation.installment_transaction_id,
           installmentsPaid: allocation.installments_paid,
@@ -499,21 +477,21 @@ export function createSupabaseRepositories(
       const { data, error } = payload.type === 'credit_payment'
         ? await supabase.rpc('post_credit_payment_with_installments', { p_payload: payload })
         : await supabase.rpc('post_transaction_with_benefit_scope', { p_payload: payload });
-      throwIfError(error, 'Gagal memposting transaksi');
+      throwIfError(error, 'Transaksi gagal disimpan');
       return (await transactions.get(data as string))!;
     },
     async update(id, patch) {
       const before = await transactions.get(id);
-      if (!before) throw new Error('Transaksi tidak ditemukan');
+      if (!before) throw new Error('Transaksi ini sudah dihapus. Muat ulang halaman.');
       const next = { ...before, ...patch };
       // Form mengirim angsuran awal lewat `installmentPaidMonths`; tanpa ini nilai lama yang tersimpan.
       if ('installmentPaidMonths' in patch) next.installmentInitialPaidMonths = patch.installmentPaidMonths;
       const mode = transactionEditMode(before, next, await isPeriodOpen(before.periodId));
       if (mode === 'paid') {
-        throw new Error('Cicilan ini sudah punya pembayaran, jadi harus tetap cicilan di kartu yang sama. Hapus dulu alokasi pembayarannya.');
+        throw new Error('Cicilan ini sudah pernah dibayar, jadi jenis dan kartunya tidak bisa diubah.');
       }
       if (mode === 'closed') {
-        throw new Error('Transaksi ini dari periode yang sudah ditutup, jadi nominal, dompet, dan jenisnya tidak bisa diubah. Catatan dan kategorinya tetap bisa.');
+        throw new Error('Periodenya sudah ditutup. Nominal, dompet, dan jenisnya tidak bisa diubah.');
       }
       if (mode === 'details' || mode === 'receivable') {
         const command = mode === 'details' ? 'update_transaction_details' : 'convert_expense_to_receivable';
@@ -539,7 +517,7 @@ export function createSupabaseRepositories(
             }),
           },
         });
-        throwIfError(error, 'Gagal memperbarui transaksi');
+        throwIfError(error, 'Transaksi gagal diubah');
         return (await transactions.get(id))!;
       }
       const replacement = await postPayload(next);
@@ -553,7 +531,7 @@ export function createSupabaseRepositories(
           replacement,
         },
       });
-      throwIfError(error, 'Gagal mengganti transaksi');
+      throwIfError(error, 'Transaksi gagal diubah');
       return (await transactions.get(data as string))!;
     },
     async remove(id) {
@@ -565,7 +543,7 @@ export function createSupabaseRepositories(
           reason: 'Transaksi dihapus pengguna',
         },
       });
-      throwIfError(error, 'Gagal membalik transaksi');
+      throwIfError(error, 'Transaksi gagal dihapus');
     },
   };
 
@@ -579,7 +557,7 @@ export function createSupabaseRepositories(
         .not('installment_tenor_months', 'is', null)
         .order('occurred_at', { ascending: false })
         .range(offset, offset + pageSize - 1);
-      throwIfError(error, 'Gagal memuat daftar cicilan');
+      throwIfError(error, 'Cicilan gagal dimuat');
       all.push(...(data ?? []).map(mapTransaction));
       if ((data ?? []).length < pageSize) break;
     }
@@ -608,7 +586,7 @@ export function createSupabaseRepositories(
       supabase.from('v_transactions').select('wallet_id, note')
         .eq('workspace_id', workspaceId).eq('period_id', opened.id).eq('type', 'adjustment')
         .then(({ data, error }) => {
-          throwIfError(error, 'Gagal memeriksa tagihan cicilan');
+          throwIfError(error, 'Tagihan cicilan gagal dimuat');
           return (data ?? []) as Array<{ wallet_id: string; note: string | null }>;
         }),
     ]);
@@ -630,14 +608,14 @@ export function createSupabaseRepositories(
       const { data, error } = await supabase
         .from('v_budget_progress').select('*')
         .eq('workspace_id', workspaceId).is('archived_at', null);
-      throwIfError(error, 'Gagal memuat anggaran');
+      throwIfError(error, 'Anggaran gagal dimuat');
       return (data ?? []).map(mapBudget);
     },
     async get(id) {
       const { data, error } = await supabase
         .from('v_budget_progress').select('*')
         .eq('workspace_id', workspaceId).eq('id', id).maybeSingle();
-      throwIfError(error, 'Gagal memuat anggaran');
+      throwIfError(error, 'Anggaran gagal dimuat');
       return data ? mapBudget(data) : null;
     },
     async create(item) {
@@ -651,12 +629,12 @@ export function createSupabaseRepositories(
         allocated_minor: item.allocated,
         created_by: userId,
       }).select('id').single();
-      throwIfError(error, 'Gagal membuat anggaran');
+      throwIfError(error, 'Anggaran gagal dibuat');
       return (await budgets.get(data!.id))!;
     },
     async update(id, patch) {
       const current = await budgets.get(id);
-      if (!current) throw new Error('Anggaran tidak ditemukan');
+      if (!current) throw new Error('Anggaran ini sudah dihapus. Muat ulang halaman.');
       // PostgREST tidak menganggap pembaruan dengan nol baris (mis. akses hanya-baca
       // atau periode sudah ditutup) sebagai error. Minta kembali barisnya agar UI
       // tidak pernah menampilkan notifikasi sukses palsu.
@@ -666,16 +644,16 @@ export function createSupabaseRepositories(
         name: patch.category?.trim() || current.category,
         allocated_minor: patch.allocated ?? current.allocated,
       }).eq('workspace_id', workspaceId).eq('id', id).select('id').maybeSingle();
-      throwIfError(error, 'Gagal memperbarui anggaran');
+      throwIfError(error, 'Anggaran gagal diubah');
       if (!data) {
-        throw new Error('Anggaran tidak dapat diperbarui. Pastikan Anda editor dan periode anggaran masih aktif.');
+        throw new Error('Anggaran gagal diubah. Periodenya mungkin sudah ditutup.');
       }
       return (await budgets.get(id))!;
     },
     async remove(id) {
       const { error } = await supabase.from('budgets')
         .delete().eq('workspace_id', workspaceId).eq('id', id);
-      throwIfError(error, 'Gagal menghapus anggaran');
+      throwIfError(error, 'Anggaran gagal dihapus');
     },
   };
 
@@ -683,13 +661,13 @@ export function createSupabaseRepositories(
     async list() {
       const { data, error } = await supabase.from('budget_periods').select('*')
         .eq('workspace_id', workspaceId).order('start_date', { ascending: false });
-      throwIfError(error, 'Gagal memuat periode');
+      throwIfError(error, 'Periode gagal dimuat');
       return (data ?? []).map(mapPeriod);
     },
     async get(id) {
       const { data, error } = await supabase.from('budget_periods').select('*')
         .eq('workspace_id', workspaceId).eq('id', id).maybeSingle();
-      throwIfError(error, 'Gagal memuat periode');
+      throwIfError(error, 'Periode gagal dimuat');
       return data ? mapPeriod(data) : null;
     },
     async create(item) {
@@ -700,7 +678,7 @@ export function createSupabaseRepositories(
         .eq('status', 'open')
         .limit(1)
         .maybeSingle();
-      throwIfError(openPeriodError, 'Gagal memeriksa periode aktif');
+      throwIfError(openPeriodError, 'Periode berjalan gagal dimuat');
       const { data, error } = await supabase.from('budget_periods').insert({
         workspace_id: workspaceId,
         alias: item.alias,
@@ -709,7 +687,7 @@ export function createSupabaseRepositories(
         status: openPeriod ? 'draft' : 'open',
         created_by: userId,
       }).select('*').single();
-      throwIfError(error, 'Gagal membuat periode');
+      throwIfError(error, 'Periode gagal dibuat');
       return mapPeriod(data!);
     },
     async update(id, patch) {
@@ -719,7 +697,7 @@ export function createSupabaseRepositories(
       if (patch.end !== undefined) changes.end_date = patch.end.slice(0, 10);
       const { data, error } = await supabase.from('budget_periods').update(changes)
         .eq('workspace_id', workspaceId).eq('id', id).select('*').single();
-      throwIfError(error, 'Gagal memperbarui periode');
+      throwIfError(error, 'Periode gagal diubah');
       return mapPeriod(data!);
     },
     async remove(id) {
@@ -730,7 +708,7 @@ export function createSupabaseRepositories(
           idempotency_key: idempotencyKey(),
         },
       });
-      throwIfError(error, 'Hanya draft periode yang dapat dihapus');
+      throwIfError(error, 'Draf gagal dihapus');
     },
   };
 
@@ -739,14 +717,14 @@ export function createSupabaseRepositories(
       const { data, error } = await supabase.from('subscriptions')
         .select('*')
         .eq('workspace_id', workspaceId).order('next_billing_date');
-      throwIfError(error, 'Gagal memuat langganan');
+      throwIfError(error, 'Langganan gagal dimuat');
       return (data ?? []).map(mapSubscription);
     },
     async get(id) {
       const { data, error } = await supabase.from('subscriptions')
         .select('*')
         .eq('workspace_id', workspaceId).eq('id', id).maybeSingle();
-      throwIfError(error, 'Gagal memuat langganan');
+      throwIfError(error, 'Langganan gagal dimuat');
       return data ? mapSubscription(data) : null;
     },
     async create(item) {
@@ -763,12 +741,12 @@ export function createSupabaseRepositories(
         status: item.status,
         created_by: userId,
       }).select('id').single();
-      throwIfError(error, 'Gagal membuat langganan');
+      throwIfError(error, 'Langganan gagal dibuat');
       return (await subscriptions.get(data!.id))!;
     },
     async update(id, patch) {
       const current = await subscriptions.get(id);
-      if (!current) throw new Error('Langganan tidak ditemukan');
+      if (!current) throw new Error('Langganan ini sudah dihapus. Muat ulang halaman.');
       const next = { ...current, ...patch };
       const { error } = await supabase.from('subscriptions').update({
         name: next.name,
@@ -780,13 +758,13 @@ export function createSupabaseRepositories(
         reminder_days_before: next.reminderDaysBefore,
         status: next.status,
       }).eq('workspace_id', workspaceId).eq('id', id);
-      throwIfError(error, 'Gagal memperbarui langganan');
+      throwIfError(error, 'Langganan gagal diubah');
       return (await subscriptions.get(id))!;
     },
     async remove(id) {
       const { error } = await supabase.from('subscriptions').update({ status: 'cancelled' })
         .eq('workspace_id', workspaceId).eq('id', id);
-      throwIfError(error, 'Gagal membatalkan langganan');
+      throwIfError(error, 'Langganan gagal dibatalkan');
     },
   };
 
@@ -794,13 +772,13 @@ export function createSupabaseRepositories(
     async list() {
       const { data, error } = await supabase.from('v_receivable_balances').select('*')
         .eq('workspace_id', workspaceId).order('created_at', { ascending: false });
-      throwIfError(error, 'Gagal memuat piutang');
+      throwIfError(error, 'Piutang gagal dimuat');
       return (data ?? []).map(mapReceivable);
     },
     async get(id) {
       const { data, error } = await supabase.from('v_receivable_balances').select('*')
         .eq('workspace_id', workspaceId).eq('id', id).maybeSingle();
-      throwIfError(error, 'Gagal memuat piutang');
+      throwIfError(error, 'Piutang gagal dimuat');
       return data ? mapReceivable(data) : null;
     },
     async create(item) {
@@ -814,7 +792,7 @@ export function createSupabaseRepositories(
           source_note: item.source,
         },
       });
-      throwIfError(error, 'Gagal membuat piutang');
+      throwIfError(error, 'Piutang gagal dibuat');
       return (await receivables.get(data as string))!;
     },
     async update(id, patch) {
@@ -832,19 +810,22 @@ export function createSupabaseRepositories(
           amount_minor: patch.amount ?? null,
         },
       });
-      throwIfError(error, 'Gagal memperbarui piutang');
+      throwIfError(error, 'Piutang gagal diubah');
       return (await receivables.get(id))!;
     },
     async remove(id) {
-      const { error } = await supabase.rpc('write_off_receivable', {
+      // Transaksi asalnya tetap ada dan berubah jadi pengeluaran Giving › Social.
+      const { error } = await supabase.rpc('delete_receivable', {
         p_payload: {
           workspace_id: workspaceId,
           receivable_id: id,
           idempotency_key: idempotencyKey(),
           reason: 'Piutang dihapus pengguna',
+          category_name: 'Social',
+          benefit_scope: 'other',
         },
       });
-      throwIfError(error, 'Gagal melakukan write-off piutang');
+      throwIfError(error, 'Piutang gagal dihapus');
     },
   };
 
@@ -852,13 +833,13 @@ export function createSupabaseRepositories(
     async list() {
       const { data, error } = await supabase.from('financial_plans').select('*')
         .eq('workspace_id', workspaceId).order('created_at', { ascending: false });
-      throwIfError(error, 'Gagal memuat rencana');
+      throwIfError(error, 'Rencana gagal dimuat');
       return (data ?? []).map(mapPlan);
     },
     async get(id) {
       const { data, error } = await supabase.from('financial_plans').select('*')
         .eq('workspace_id', workspaceId).eq('id', id).maybeSingle();
-      throwIfError(error, 'Gagal memuat rencana');
+      throwIfError(error, 'Rencana gagal dimuat');
       return data ? mapPlan(data) : null;
     },
     async create(item) {
@@ -871,12 +852,12 @@ export function createSupabaseRepositories(
         target_date: item.targetDate ?? null,
         created_by: userId,
       }).select('*').single();
-      throwIfError(error, 'Gagal membuat rencana');
+      throwIfError(error, 'Rencana gagal dibuat');
       return mapPlan(data!);
     },
     async update(id, patch) {
       const current = await plans.get(id);
-      if (!current) throw new Error('Rencana tidak ditemukan');
+      if (!current) throw new Error('Rencana ini sudah dihapus. Muat ulang halaman.');
       const next = { ...current, ...patch };
       const { data, error } = await supabase.from('financial_plans').update({
         title: next.title,
@@ -884,13 +865,13 @@ export function createSupabaseRepositories(
         inputs: { target_minor: next.target, saved_minor: next.saved },
         target_date: next.targetDate ?? null,
       }).eq('workspace_id', workspaceId).eq('id', id).select('*').single();
-      throwIfError(error, 'Gagal memperbarui rencana');
+      throwIfError(error, 'Rencana gagal diubah');
       return mapPlan(data!);
     },
     async remove(id) {
       const { error } = await supabase.from('financial_plans').delete()
         .eq('workspace_id', workspaceId).eq('id', id);
-      throwIfError(error, 'Gagal menghapus rencana');
+      throwIfError(error, 'Rencana gagal dihapus');
     },
   };
 
@@ -898,13 +879,13 @@ export function createSupabaseRepositories(
     async list() {
       const { data, error } = await supabase.from('savings_goals').select('*')
         .eq('workspace_id', workspaceId).order('created_at');
-      throwIfError(error, 'Gagal memuat tabungan');
+      throwIfError(error, 'Tabungan gagal dimuat');
       return (data ?? []).map(mapSaving);
     },
     async get(id) {
       const { data, error } = await supabase.from('savings_goals').select('*')
         .eq('workspace_id', workspaceId).eq('id', id).maybeSingle();
-      throwIfError(error, 'Gagal memuat tabungan');
+      throwIfError(error, 'Tabungan gagal dimuat');
       return data ? mapSaving(data) : null;
     },
     async create(item) {
@@ -921,12 +902,12 @@ export function createSupabaseRepositories(
           ownership: item.ownership,
         },
       });
-      throwIfError(error, 'Gagal membuat tabungan');
+      throwIfError(error, 'Tabungan gagal dibuat');
       return (await savings.get(data as string))!;
     },
     async update(id, patch) {
       const current = await savings.get(id);
-      if (!current) throw new Error('Tabungan tidak ditemukan');
+      if (!current) throw new Error('Tabungan ini sudah dihapus. Muat ulang halaman.');
       const next = { ...current, ...patch };
       const { error } = await supabase.rpc('update_saving_goal', {
         p_payload: {
@@ -941,7 +922,7 @@ export function createSupabaseRepositories(
           ownership: next.ownership,
         },
       });
-      throwIfError(error, 'Gagal memperbarui tabungan');
+      throwIfError(error, 'Tabungan gagal diubah');
       return (await savings.get(id))!;
     },
     async remove(id) {
@@ -952,7 +933,7 @@ export function createSupabaseRepositories(
           idempotency_key: idempotencyKey(),
         },
       });
-      throwIfError(error, 'Gagal mengarsipkan tabungan');
+      throwIfError(error, 'Tabungan gagal dihapus');
     },
   };
 
@@ -960,13 +941,13 @@ export function createSupabaseRepositories(
     async list() {
       const { data, error } = await supabase.from('reminders').select('*')
         .eq('workspace_id', workspaceId).order('due_at');
-      throwIfError(error, 'Gagal memuat pengingat');
+      throwIfError(error, 'Pengingat gagal dimuat');
       return (data ?? []).map(mapReminder);
     },
     async get(id) {
       const { data, error } = await supabase.from('reminders').select('*')
         .eq('workspace_id', workspaceId).eq('id', id).maybeSingle();
-      throwIfError(error, 'Gagal memuat pengingat');
+      throwIfError(error, 'Pengingat gagal dimuat');
       return data ? mapReminder(data) : null;
     },
     async create(item) {
@@ -981,19 +962,19 @@ export function createSupabaseRepositories(
         completed_by: item.done ? userId : null,
         created_by: userId,
       }).select('*').single();
-      throwIfError(error, 'Gagal membuat pengingat');
+      throwIfError(error, 'Pengingat gagal dibuat');
       return mapReminder(data!);
     },
     async update(id, patch) {
       const current = await reminders.get(id);
-      if (!current) throw new Error('Pengingat tidak ditemukan');
+      if (!current) throw new Error('Pengingat ini sudah dihapus. Muat ulang halaman.');
       const next = { ...current, ...patch };
       if (patch.done !== undefined) {
         const { error } = await supabase.rpc('mark_reminder_done', {
           p_reminder_id: id,
           p_done: patch.done,
         });
-        throwIfError(error, 'Gagal mengubah status pengingat');
+        throwIfError(error, 'Pengingat gagal diubah');
       }
       const changes: DbRow = {};
       if (patch.title !== undefined) changes.title = next.title;
@@ -1003,14 +984,14 @@ export function createSupabaseRepositories(
       if (Object.keys(changes).length) {
         const { error } = await supabase.from('reminders').update(changes)
           .eq('workspace_id', workspaceId).eq('id', id);
-        throwIfError(error, 'Gagal memperbarui pengingat');
+        throwIfError(error, 'Pengingat gagal diubah');
       }
       return (await reminders.get(id))!;
     },
     async remove(id) {
       const { error } = await supabase.from('reminders').delete()
         .eq('workspace_id', workspaceId).eq('id', id);
-      throwIfError(error, 'Gagal menghapus pengingat');
+      throwIfError(error, 'Pengingat gagal dihapus');
     },
   };
 
@@ -1021,8 +1002,8 @@ export function createSupabaseRepositories(
     if (preference?.default_wallet_id) return preference.default_wallet_id as string;
     const { data, error } = await supabase.from('wallets').select('id')
       .eq('workspace_id', workspaceId).eq('wallet_class', 'asset').is('archived_at', null).limit(1);
-    throwIfError(error, 'Gagal mencari wallet penerimaan');
-    if (!data?.[0]) throw new Error('Buat wallet asset sebelum menerima pelunasan piutang');
+    throwIfError(error, 'Dompet penerima gagal dimuat');
+    if (!data?.[0]) throw new Error('Buat rekening, e-wallet, atau tunai dulu untuk menerima pelunasan.');
     return data[0].id as string;
   }
 
@@ -1032,7 +1013,7 @@ export function createSupabaseRepositories(
     note?: string;
   } = {}) {
     const target = await receivables.get(receivableId);
-    if (!target) throw new Error('Piutang tidak ditemukan');
+    if (!target) throw new Error('Piutang ini sudah dihapus. Muat ulang halaman.');
     const remaining = target.amount - (target.paid ?? 0);
     if (remaining <= 0) return;
     const destination = await defaultAssetWalletId(options.walletId);
@@ -1051,7 +1032,7 @@ export function createSupabaseRepositories(
         note: options.note?.trim() || `Pelunasan piutang ${target.person}`,
       },
     });
-    throwIfError(error, 'Gagal mencatat pelunasan piutang');
+    throwIfError(error, 'Pelunasan gagal dicatat');
   }
 
   return {
@@ -1078,7 +1059,7 @@ export function createSupabaseRepositories(
             close_current: options.closeCurrent ?? false,
           },
         });
-        throwIfError(error, 'Gagal membuat periode');
+        throwIfError(error, 'Periode gagal dibuat');
         const createdPeriod = await periods.get(data as string);
         if (createdPeriod?.status === 'open') await carryCreditBillsToOpenedPeriod();
         return data as string;
@@ -1091,7 +1072,7 @@ export function createSupabaseRepositories(
             idempotency_key: idempotencyKey(),
           },
         });
-        throwIfError(error, 'Gagal membuka periode');
+        throwIfError(error, 'Periode gagal dibuka');
         await carryCreditBillsToOpenedPeriod();
       },
       async closePeriod(periodId, options) {
@@ -1110,7 +1091,7 @@ export function createSupabaseRepositories(
             idempotency_key: idempotencyKey(),
           },
         });
-        throwIfError(error, 'Gagal menutup periode');
+        throwIfError(error, 'Periode gagal ditutup');
         const openedPeriod = (await periods.list()).find(period => period.status === 'open');
         if (openedPeriod) await carryCreditBillsToOpenedPeriod();
         // Melanjutkan ke draft juga menghasilkan id periode yang kini dibuka.
@@ -1126,7 +1107,7 @@ export function createSupabaseRepositories(
             idempotency_key: idempotencyKey(),
           },
         });
-        throwIfError(error, 'Gagal mengubah tabungan');
+        throwIfError(error, 'Tabungan gagal diubah');
       },
       settleReceivable,
       async markReminderDone(reminderId, done) {
@@ -1134,13 +1115,13 @@ export function createSupabaseRepositories(
           p_reminder_id: reminderId,
           p_done: done,
         });
-        throwIfError(error, 'Gagal mengubah pengingat');
+        throwIfError(error, 'Pengingat gagal diubah');
       },
       async billInstallmentCharges(walletId, charges) {
         // Berurutan: tiap penyesuaian membaca saldo kartu hasil penyesuaian sebelumnya.
         for (const charge of charges) {
           const wallet = await wallets.get(walletId);
-          if (!wallet || wallet.kind !== 'credit') throw new Error('Kartu kredit tidak ditemukan');
+          if (!wallet || wallet.kind !== 'credit') throw new Error('Kartu ini sudah diarsipkan. Muat ulang halaman.');
           await updateWallet(walletId, {
             balance: Math.max(0, wallet.balance) + charge.amount,
             previousPeriodBill: (wallet.previousPeriodBill ?? Math.max(0, wallet.balance)) + charge.amount,
@@ -1156,7 +1137,7 @@ export function createSupabaseRepositories(
             idempotency_key: idempotencyKey(),
           },
         });
-        throwIfError(error, 'Gagal mengarsipkan wallet');
+        throwIfError(error, 'Dompet gagal diarsipkan');
       },
       async finalizeSplitBill(title, participants, receipts) {
         const { data, error } = await supabase.rpc('finalize_split_bill', {
@@ -1184,7 +1165,7 @@ export function createSupabaseRepositories(
             })),
           },
         });
-        throwIfError(error, 'Gagal memfinalisasi split bill');
+        throwIfError(error, 'Split bill gagal disimpan');
         return data as string;
       },
     },

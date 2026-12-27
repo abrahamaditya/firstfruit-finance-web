@@ -66,7 +66,7 @@ export default function ProfileScreen() {
       setEditing(false);
       ui.notify(tr('profile.updated'));
     } catch (caught) {
-      ui.notify(caught instanceof Error ? caught.message : 'Profil gagal diperbarui');
+      ui.notify(caught instanceof Error ? caught.message : 'Profil gagal diperbarui. Coba lagi.');
     }
   };
 
@@ -105,7 +105,7 @@ export default function ProfileScreen() {
       <div className="profile-card">
         <div className="pav">{prefs.name.trim()[0]?.toUpperCase() || 'A'}</div>
         <div className="profile-copy"><span>{tr('profile.owner')}</span><h2>{prefs.name}</h2><p>{prefs.email}</p></div>
-        <button className="addg" onClick={startEdit}><User />{tr('profile.editProfile')}</button>
+        <button className="addg" onClick={startEdit} aria-label={tr('profile.editProfile')}><User /><span>{tr('profile.editProfile')}</span></button>
       </div>
 
       {editing && (
@@ -139,7 +139,7 @@ export default function ProfileScreen() {
         {auth.workspaces.length > 1 && (
           <div className="set">
             <div className="si"><User /></div>
-            <div className="sl">Workspace</div>
+            <div className="sl">Ruang Catatan</div>
             <select
               className="set-select"
               value={auth.workspaceId ?? ''}
