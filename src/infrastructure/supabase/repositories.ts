@@ -13,7 +13,8 @@ import type {
   Wallet,
 } from '../../core/domain/types';
 import type { DataRepositories, Repository } from '../../core/ports/repositories';
-import { categoryPath } from '../../core/domain/categories';
+import { categoryPath, RECEIVABLE_SETTLEMENT_CATEGORY } from '../../core/domain/categories';
+import { transactionEditMode } from '../../core/domain/transaction-edit';
 import { CREDIT_CARD_PAYMENT_TAG } from '../../core/domain/transaction-tags';
 import { addDays, dayKey } from '../../core/domain/calendar';
 import { installmentCarryNote, installmentChargesBetween } from '../../core/domain/credit-card';
@@ -23,8 +24,35 @@ type DbRow = Record<string, any>;
 const idempotencyKey = () => crypto.randomUUID();
 const amount = (value: unknown) => Number(value ?? 0);
 
+// Pesan database yang bisa ditemui pengguna saat menyimpan atau menghapus transaksi.
+const DB_MESSAGES: Record<string, string> = {
+  'Posted transaction not found': 'transaksi ini sudah diubah atau dihapus. Muat ulang halaman.',
+  'Only a posted transaction in the open period can be reversed':
+    'transaksi ini ada di periode yang sudah ditutup, jadi tidak bisa diubah atau dihapus.',
+  'Transaction date is outside the open period': 'tanggalnya harus berada di dalam periode yang sedang berjalan.',
+  'Cannot reverse a transaction whose receivable already has payments':
+    'piutang dari transaksi ini sudah ada pembayarannya. Hapus dulu transaksi pelunasannya.',
+  'Receivable is unavailable': 'piutang yang dipilih sudah lunas atau dihapus.',
+  'Payment exceeds remaining receivable or receivable is unavailable': 'nominalnya melebihi sisa piutang.',
+  'Receivable expense requires a debtor name': 'nama pihak yang berutang wajib diisi.',
+  'Source wallet not found': 'dompet asal sudah diarsipkan. Pilih dompet lain.',
+  'Destination wallet not found': 'dompet tujuan sudah diarsipkan. Pilih dompet lain.',
+  'Budget does not belong to the active period': 'anggaran yang dipilih bukan milik periode berjalan.',
+  'Reserved savings exceed destination wallet balance': 'dana tabungan melebihi saldo dompet tujuan.',
+  'Total payable cannot change after installments have been allocated to card payments':
+    'total cicilan tidak bisa diubah karena sudah ada pembayarannya.',
+  'Installment allocations exceed the credit-card payment amount':
+    'total cicilan yang dialokasikan melebihi nominal pembayaran.',
+  'Selected installment is unavailable for this credit card': 'cicilan yang dipilih bukan dari kartu ini.',
+  'Completed installments must be at least zero and lower than the tenor':
+    'angsuran yang sudah lunas harus 0 sampai tenor − 1.',
+  'Credit-card wallet is unavailable': 'kartu kredit tujuan sudah diarsipkan. Pilih kartu lain.',
+  'Monthly pricing must equal the recorded monthly amount times tenor':
+    'harga barang ditambah bunga harus sama dengan cicilan per bulan × tenor.',
+};
+
 function throwIfError(error: { message: string } | null, context: string) {
-  if (error) throw new Error(`${context}: ${error.message}`);
+  if (error) throw new Error(`${context}: ${DB_MESSAGES[error.message] ?? error.message}`);
 }
 
 function transactionNature(value: string): Transaction['nature'] {
@@ -35,6 +63,18 @@ function dbNature(item: Pick<Transaction, 'type' | 'nature'>) {
   if (item.nature === 'unexpected') return 'unexpected';
   return item.type === 'income' ? 'recurring' : 'planned';
 }
+
+const allocationPayload = (item: Pick<Transaction, 'creditPaymentInstallments'>) =>
+  (item.creditPaymentInstallments ?? []).map((allocation) => ({
+    installment_transaction_id: allocation.installmentTransactionId,
+    installments_paid: allocation.installmentsPaid,
+  }));
+
+const allocationKey = (item: Pick<Transaction, 'creditPaymentInstallments'>) =>
+  (item.creditPaymentInstallments ?? [])
+    .map((allocation) => `${allocation.installmentTransactionId}:${allocation.installmentsPaid}`)
+    .sort()
+    .join();
 
 function mapWallet(row: DbRow): Wallet {
   return {
@@ -155,6 +195,8 @@ function mapReceivable(row: DbRow): Receivable {
     paid: amount(row.paid_minor),
     settledAt: row.settled_at ?? undefined,
     settledByTxId: row.settled_by_tx_id ?? undefined,
+    sourceTransactionId: row.source_transaction_id ?? undefined,
+    manual: row.source_type === 'manual',
   };
 }
 
@@ -208,6 +250,14 @@ export function createSupabaseRepositories(
       .single();
     throwIfError(error, 'Gagal mengambil periode aktif');
     return data!.id as string;
+  }
+
+  async function isPeriodOpen(periodId?: string) {
+    if (!periodId) return false;
+    const { data, error } = await supabase.from('budget_periods').select('status')
+      .eq('workspace_id', workspaceId).eq('id', periodId).maybeSingle();
+    throwIfError(error, 'Gagal memeriksa periode transaksi');
+    return data?.status === 'open';
   }
 
   async function ensureCategory(name: string, flow: 'expense' | 'income') {
@@ -285,7 +335,7 @@ export function createSupabaseRepositories(
       destination_wallet_id: item.toWalletId ?? null,
       // Pembayaran kartu tidak pernah memakai kategori anggaran. Tag ini disimpan
       // sebagai snapshot agar dapat dibaca dan difilter seperti tag transaksi lain.
-      category_name: dbType === 'credit_payment' ? CREDIT_CARD_PAYMENT_TAG : item.labels[0] ?? null,
+      category_name: dbType === 'credit_payment' ? CREDIT_CARD_PAYMENT_TAG : item.labels.at(-1) ?? null,
       merchant: item.merchant ?? null,
       budget_id: item.type === 'expense' || dbType === 'transfer'
         ? item.budgetId ?? null
@@ -306,10 +356,7 @@ export function createSupabaseRepositories(
         ? item.installmentPricingMode ?? null
         : null,
       installment_allocations: dbType === 'credit_payment'
-        ? (item.creditPaymentInstallments ?? []).map((allocation) => ({
-            installment_transaction_id: allocation.installmentTransactionId,
-            installments_paid: allocation.installmentsPaid,
-          }))
+        ? allocationPayload(item)
         : [],
       benefit_scope: item.type === 'expense' ? item.benefitScope ?? null : null,
       recipient: item.recipient ?? null,
@@ -459,54 +506,40 @@ export function createSupabaseRepositories(
       const before = await transactions.get(id);
       if (!before) throw new Error('Transaksi tidak ditemukan');
       const next = { ...before, ...patch };
-      const hasInstallmentPayments = (before.installmentPaidMonths ?? 0) > (before.installmentInitialPaidMonths ?? 0);
-      // Nominal angsuran yang berubah (mis. aturan pembulatan) diposting ulang selama belum ada
-      // pembayaran; setelah ada pembayaran, nominal yang sudah diposting dipertahankan.
-      const pricingOnly = Boolean(before.installmentTenorMonths && next.installmentTenorMonths)
-        && before.type === next.type
-        && before.nature === next.nature
-        && before.walletId === next.walletId
-        && before.toWalletId === next.toWalletId
-        && before.savingId === next.savingId
-        && before.labels.at(-1) === next.labels.at(-1)
-        && before.budgetId === next.budgetId
-        && (before.benefitScope ?? 'self') === (next.benefitScope ?? 'self')
-        && (before.note ?? '').trim() === (next.note ?? '').trim()
-        && before.recipient === next.recipient
-        && before.owedAmount === next.owedAmount
-        && before.settlesReceivableId === next.settlesReceivableId
-        && before.date.slice(0, 10) === next.date.slice(0, 10)
-        && before.installmentTenorMonths === next.installmentTenorMonths
-        && (before.installmentInitialPaidMonths ?? 0) === (patch.installmentPaidMonths ?? before.installmentInitialPaidMonths ?? 0)
-        && (before.amount === next.amount || (next.installmentPricingMode === 'item_total' && hasInstallmentPayments));
-      if (pricingOnly && next.installmentItemTotal != null) {
-        const { error } = await supabase.rpc('update_installment_pricing', {
+      // Form mengirim angsuran awal lewat `installmentPaidMonths`; tanpa ini nilai lama yang tersimpan.
+      if ('installmentPaidMonths' in patch) next.installmentInitialPaidMonths = patch.installmentPaidMonths;
+      const mode = transactionEditMode(before, next, await isPeriodOpen(before.periodId));
+      if (mode === 'paid') {
+        throw new Error('Cicilan ini sudah punya pembayaran, jadi harus tetap cicilan di kartu yang sama. Hapus dulu alokasi pembayarannya.');
+      }
+      if (mode === 'closed') {
+        throw new Error('Transaksi ini dari periode yang sudah ditutup, jadi nominal, dompet, dan jenisnya tidak bisa diubah. Catatan dan kategorinya tetap bisa.');
+      }
+      if (mode === 'details' || mode === 'receivable') {
+        const command = mode === 'details' ? 'update_transaction_details' : 'convert_expense_to_receivable';
+        const { error } = await supabase.rpc(command, {
           p_payload: {
             workspace_id: workspaceId,
             transaction_id: id,
-            item_total_minor: next.installmentItemTotal,
-            interest_total_minor: next.installmentInterestTotal ?? 0,
-            pricing_mode: next.installmentPricingMode ?? 'monthly',
+            note: next.note ?? null,
+            category_name: next.labels.at(-1) ?? null,
+            recipient: next.recipient ?? null,
+            benefit_scope: next.benefitScope ?? null,
+            occurred_at: next.date,
+            ...(before.installmentTenorMonths ? {
+              item_total_minor: next.installmentItemTotal ?? null,
+              interest_total_minor: next.installmentInterestTotal ?? 0,
+              pricing_mode: next.installmentPricingMode ?? 'monthly',
+              tenor_months: next.installmentTenorMonths ?? null,
+              initial_paid_months: next.installmentInitialPaidMonths ?? 0,
+            } : {}),
+            // Alokasi hanya ditulis ulang bila berubah, supaya nominal per angsurannya tetap.
+            ...(allocationKey(before) === allocationKey(next) ? {} : {
+              installment_allocations: allocationPayload(next),
+            }),
           },
         });
-        throwIfError(error, 'Gagal memperbarui harga dan bunga cicilan');
-        return (await transactions.get(id))!;
-      }
-      if (before.installmentTenorMonths && hasInstallmentPayments) {
-        throw new Error('Cicilan ini sudah memiliki pembayaran. Ubah hanya rincian harga barang dan bunga agar progresnya tetap terjaga.');
-      }
-      if (before.creditPaymentInstallments !== undefined) {
-        const { error } = await supabase.rpc('update_credit_payment_installments', {
-          p_payload: {
-            workspace_id: workspaceId,
-            transaction_id: id,
-            installment_allocations: (next.creditPaymentInstallments ?? []).map((allocation) => ({
-              installment_transaction_id: allocation.installmentTransactionId,
-              installments_paid: allocation.installmentsPaid,
-            })),
-          },
-        });
-        throwIfError(error, 'Gagal memperbarui alokasi cicilan');
+        throwIfError(error, 'Gagal memperbarui transaksi');
         return (await transactions.get(id))!;
       }
       const replacement = await postPayload(next);
@@ -789,7 +822,18 @@ export function createSupabaseRepositories(
         await settleReceivable(id);
         return (await receivables.get(id))!;
       }
-      throw new Error('Piutang yang sudah diposting tidak dapat diedit. Gunakan pembayaran atau write-off.');
+      const { error } = await supabase.rpc('update_receivable', {
+        p_payload: {
+          workspace_id: workspaceId,
+          receivable_id: id,
+          idempotency_key: idempotencyKey(),
+          person: patch.person ?? null,
+          source_note: patch.source ?? null,
+          amount_minor: patch.amount ?? null,
+        },
+      });
+      throwIfError(error, 'Gagal memperbarui piutang');
+      return (await receivables.get(id))!;
     },
     async remove(id) {
       const { error } = await supabase.rpc('write_off_receivable', {
@@ -1001,7 +1045,7 @@ export function createSupabaseRepositories(
         amount_minor: remaining,
         occurred_at: options.occurredAt ?? new Date().toISOString(),
         source_wallet_id: destination,
-        category_name: 'Pengembalian Piutang',
+        category_name: RECEIVABLE_SETTLEMENT_CATEGORY,
         recipient: target.person,
         settles_receivable_id: receivableId,
         note: options.note?.trim() || `Pelunasan piutang ${target.person}`,

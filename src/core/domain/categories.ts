@@ -74,6 +74,9 @@ export const EXPENSE_TREE: CategoryTree = {
   },
 };
 
+/** Kategori pemasukan yang menandai pelunasan piutang. */
+export const RECEIVABLE_SETTLEMENT_CATEGORY = 'Reimbursement / Pelunasan Piutang';
+
 export const INCOME_TREE: CategoryTree = {
   'Active Income': {
     'Salary / Gaji': [],
@@ -84,7 +87,7 @@ export const INCOME_TREE: CategoryTree = {
     Investments: [],
   },
   'Other Income': {
-    'Reimbursement / Pelunasan Piutang': [],
+    [RECEIVABLE_SETTLEMENT_CATEGORY]: [],
     'Gift / Cashflow Lain': [],
     'Persembahan Kasih': [],
   },
@@ -158,6 +161,9 @@ const buildIndex = (tree: CategoryTree) => {
 };
 const EXPENSE_INDEX = buildIndex(EXPENSE_TREE);
 const INCOME_INDEX = buildIndex(INCOME_TREE);
+// Tombol "Lunas" dulu menyimpan pelunasan dengan nama di luar taksonomi, sehingga
+// transaksinya tidak bisa diedit karena kategorinya dianggap kosong.
+INCOME_INDEX.set('pengembalian piutang', ['Other Income', RECEIVABLE_SETTLEMENT_CATEGORY]);
 const PILLAR_EXPENSE_INDEX = buildIndex(PILLAR_EXPENSE_TREE);
 
 // Nama lama tetap diarahkan ke struktur Giving baru agar draft lokal atau data lama

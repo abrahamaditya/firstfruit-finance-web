@@ -1359,7 +1359,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .installments-intro{margin:13px 2px 18px;font-size:12px;line-height:1.55;color:var(--ink-soft)}
 .installments-filters button{display:inline-flex;align-items:center;gap:7px}
 .installments-list{display:grid;gap:12px}
-.installment-card{padding:17px 18px;border:1px solid var(--line);border-radius:18px;background:var(--surface)}
+.installment-card{padding:17px 18px;border:1px solid var(--line);border-radius:18px;background:var(--surface);cursor:pointer}
 .installment-head{display:flex;align-items:flex-start;gap:11px}
 .installment-mark{width:37px;height:37px;flex:0 0 auto;display:grid;place-items:center;border-radius:12px;background:var(--surface-2);color:var(--mint)}
 .installment-mark svg{width:19px;height:19px}

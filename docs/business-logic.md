@@ -105,7 +105,24 @@ tagihan. Transfer antar kartu kredit tetap ditolak.
   saldo kartu naik berarti utang naik.
 - Pembayaran kartu boleh dialokasikan ke satu atau beberapa cicilan. Nominal yang tidak
   dialokasikan tetap mengurangi tagihan kartu, tetapi tidak menaikkan progres cicilan.
-  Mengubah alokasinya memakai RPC tersendiri tanpa menulis ulang jurnal pembayaran.
+  Mengubah alokasinya saja tidak menulis ulang jurnal pembayaran.
+- **Mengedit transaksi** punya tiga jalur, dipilih oleh `transactionEditMode`:
+  - `update_transaction_details` untuk data di luar jurnal: catatan, kategori, tanggal,
+    nama pengutang, pemanfaatan, rincian cicilan, dan alokasi pembayaran. Transaksinya tidak
+    diposting ulang, sehingga berlaku juga untuk periode tertutup (kecuali tanggal) dan
+    dompet arsip.
+  - `replace_transaction` bila nominal, dompet, jenis, tabungan, piutang, atau anggarannya
+    berubah. Hanya untuk periode berjalan, dan yang divalidasi adalah **hasil akhirnya**:
+    transfer atau pemasukan yang dananya sudah terpakai tetap bisa diedit selama saldo akhir
+    tidak negatif.
+  - `convert_expense_to_receivable` bila pengeluaran di periode tertutup ternyata talangan.
+    Seluruh nominalnya pindah dari pengeluaran ke piutang; dompet dan tanggalnya tetap, dan
+    catatan penutupan periodenya ikut dikoreksi. Sebaliknya (piutang jadi pengeluaran) tidak bisa.
+- Piutang mempertahankan baris dan pembayarannya saat transaksi asalnya diedit; nominalnya
+  tidak boleh turun di bawah yang sudah dibayar. Piutang yang sudah dihapus tidak aktif lagi.
+- Bila transaksi dari dompet arsip berubah nominal atau dompetnya, selisihnya dipindahkan ke
+  dompet yang dulu menampung sisa saldonya, dicatat sebagai transfer "Koreksi saldo …
+  (diarsipkan)". Dompet arsip selalu tetap bersaldo nol.
 - Pemasukan pelunasan piutang menambah saldo dompet, tetapi bukan **pemasukan riil**.
   Transfer dan penyesuaian saldo juga bukan pemasukan/pengeluaran riil.
 - **Pengeluaran riil** = `max(0, nominal pengeluaran − porsi piutang)`; transfer dan
@@ -143,9 +160,13 @@ yang pertama) tampil sebagai "cicilan", terpisah dari belanja kartu biasa.
 
 Layar **Cicilan** menampilkan aktif, semua, dan lunas. Layar Anggaran, Kalender, dan
 agenda Beranda menampilkan jadwal jatuh temponya. Transaksi lama yang belum memiliki
-`itemTotal`/`interestTotal` tidak diisi dengan angka rekaan. Koreksi rincian harga
-setelah ada pembayaran hanya boleh lewat jalur metadata; total yang harus dibayar
-tidak boleh berubah agar alokasi dan progres yang sudah diposting tetap sah.
+`itemTotal`/`interestTotal` tidak diisi dengan angka rekaan.
+
+Tenor, angsuran awal, dan pembagian harga–bunga bisa diubah kapan saja selama nominal per
+bulannya tetap cocok dengan angsuran yang sudah diposting; yang berubah hanya tagihan
+berikutnya. Nominal per bulan hanya bisa diubah di periode berjalan. Bila cicilannya sudah
+punya pembayaran, alokasinya ikut pindah dan dihitung ulang; cicilan itu harus tetap di kartu
+yang sama, dan pembayaran yang ada harus cukup untuk angsuran barunya.
 Cicilan yang seluruh angsurannya sudah lunas tidak lagi menambah tagihan maupun utang
 kartu.
 
@@ -195,6 +216,9 @@ realisasi yang sudah terjadi. Ini estimasi, bukan transaksi atau komitmen baru.
 - **Piutang:** nominal awal, jumlah terbayar, status (`open`, `partial`, `settled`,
   `written_off`), tanggal lunas, dan transaksi pelunas tersimpan terpisah. Pembentukan
   piutang dari pengeluaran tidak dianggap konsumsi riil untuk porsi yang ditagih balik.
+  Piutang dari transaksi periode berjalan diedit lewat transaksinya. Piutang manual diedit
+  langsung (`update_receivable`); selisih nominalnya diposting sebagai penyesuaian. Piutang
+  dari periode tertutup atau split bill hanya bisa diubah nama dan sumbernya.
 - **Split bill:** nota berisi item dan pajak/servis; bagian tiap orang mencakup porsi
   harga item dan pajaknya. Penyelesaian dihitung di server; transfer yang menuju pemilik
   dapat membentuk piutang. Finalisasi dirancang idempoten.

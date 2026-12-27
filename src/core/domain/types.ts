@@ -72,6 +72,9 @@ export interface Receivable {
   paid?: number;            // akumulasi pembayaran; lunas saat paid >= amount
   settledAt?: string;       // kapan dilunasi
   settledByTxId?: string;   // transaksi pemasukan yang melunasinya
+  sourceTransactionId?: string; // transaksi yang membentuk piutang ini
+  /** Hanya piutang manual yang nominalnya diubah langsung; lainnya lewat transaksi asal. */
+  manual?: boolean;
 }
 // Tabungan (sinking fund): uang nyata yang DISISIHKAN di dalam sebuah dompet debit.
 // Uangnya tetap berada di wallet `walletId` (saldo dompet tak berubah), tapi `balance`

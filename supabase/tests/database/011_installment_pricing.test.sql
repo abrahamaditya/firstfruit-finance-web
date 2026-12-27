@@ -42,7 +42,7 @@ select public.create_wallet_with_network(jsonb_build_object(
 select public.post_transaction_with_benefit_scope(jsonb_build_object(
   'workspace_id', (select workspace_id from public.workspace_members where user_id = '11111111-1111-4111-8111-111111111111'),
   'idempotency_key', '11000000-0000-4000-8000-000000000003',
-  'type', 'expense', 'nature', 'planned', 'amount_minor', 166667,
+  'type', 'expense', 'nature', 'planned', 'amount_minor', 166666,
   'occurred_at', now(),
   'source_wallet_id', (select id from public.wallets where name = 'Kartu Harga'),
   'category_name', 'Installment pricing test',
@@ -67,8 +67,8 @@ select is(
 select is(
   (select amount_minor from public.v_transactions
    where category_name = 'Installment pricing test'),
-  166667::bigint,
-  'monthly ledger amount is the rounded first installment'
+  166666::bigint,
+  'monthly ledger amount is the first installment, rounded down'
 );
 
 select lives_ok($command$
@@ -89,7 +89,7 @@ $command$, 'a card payment can cover the first two rounded installments');
 select is(
   (select amount_minor from public.credit_payment_installment_allocations
    where installment_transaction_id = (select id from public.transactions where idempotency_key = '11000000-0000-4000-8000-000000000003')),
-  333334::bigint,
+  333333::bigint,
   'two rounded installments are allocated at their exact sum'
 );
 select is(
@@ -117,7 +117,7 @@ select is(
 select is(
   (select amount_minor from public.credit_payment_installment_allocations
    where installment_transaction_id = (select id from public.transactions where idempotency_key = '11000000-0000-4000-8000-000000000003')),
-  333334::bigint,
+  333333::bigint,
   'editing the price split keeps the existing payment allocation'
 );
 

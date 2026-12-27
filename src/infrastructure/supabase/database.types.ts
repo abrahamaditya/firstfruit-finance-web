@@ -2498,6 +2498,7 @@ export type Database = {
         Args: { p_payload: Json }
         Returns: string
       }
+      convert_expense_to_receivable: { Args: { p_payload: Json }; Returns: string }
       create_manual_receivable: { Args: { p_payload: Json }; Returns: string }
       create_saving_goal: { Args: { p_payload: Json }; Returns: string }
       create_wallet: { Args: { p_payload: Json }; Returns: string }
@@ -2556,7 +2557,9 @@ export type Database = {
         Returns: string
       }
       update_installment_pricing: { Args: { p_payload: Json }; Returns: string }
+      update_receivable: { Args: { p_payload: Json }; Returns: string }
       update_saving_goal: { Args: { p_payload: Json }; Returns: string }
+      update_transaction_details: { Args: { p_payload: Json }; Returns: string }
       update_wallet: { Args: { p_payload: Json }; Returns: string }
       update_wallet_with_network: { Args: { p_payload: Json }; Returns: string }
       update_workspace_settings: { Args: { p_payload: Json }; Returns: string }

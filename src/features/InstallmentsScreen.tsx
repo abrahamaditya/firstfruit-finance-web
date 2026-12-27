@@ -84,7 +84,11 @@ export default function InstallmentsScreen() {
               day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta',
             });
             return (
-              <article className="installment-card" key={transaction.id}>
+              <article
+                className="installment-card"
+                key={transaction.id}
+                onClick={() => ui.openItem(title, 'transaksi', transaction.id)}
+              >
                 <div className="installment-head">
                   <div className="installment-mark" aria-hidden="true"><Card /></div>
                   <div className="installment-title">
@@ -110,7 +114,10 @@ export default function InstallmentsScreen() {
                   <button
                     type="button"
                     className="installment-pricing-missing"
-                    onClick={() => ui.openCreate('transaksi', true, title, transaction.id)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      ui.openCreate('transaksi', true, title, transaction.id);
+                    }}
                   >
                     {t('installments.completePricing')}
                   </button>

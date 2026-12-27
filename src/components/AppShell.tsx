@@ -7,6 +7,7 @@ import React, {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -23,7 +24,9 @@ import { formatIDR, formatMoney, formatMoneyCompact } from '../core/domain/money
 import { periodProgress, transactionInPeriod } from '../core/domain/calculations';
 import { installmentPaidAmount, installmentPaidTotal, installmentQuote } from '../core/domain/installment-pricing';
 import { creditCardPeriod, creditCardPosition } from '../core/domain/credit-card';
-import { BudgetPeriod, CardNetwork, Transaction, Wallet, WalletKind, WalletMedium } from '../core/domain/types';
+import { hasInstallmentPayments } from '../core/domain/transaction-edit';
+import { withLinkedOption } from '../core/form-options';
+import { BudgetPeriod, CardNetwork, Receivable as ReceivableRecord, Transaction, Wallet, WalletKind, WalletMedium } from '../core/domain/types';
 import {
   CASH_ADVANCE_FEE_CATEGORY,
   CASH_ADVANCE_FEE_NOTE,
@@ -37,6 +40,7 @@ import {
   GIVING_LABELS_ID,
   INCOME_TREE,
   PILLAR_EXPENSE_TREE,
+  RECEIVABLE_SETTLEMENT_CATEGORY,
   categoryPath,
   midCategories,
   topCategories,
@@ -243,6 +247,14 @@ interface WalletOption extends CategoryOption {
   wallet: Wallet;
 }
 
+const walletOption = (wallet: Wallet, label = wallet.name): WalletOption => ({
+  value: wallet.id,
+  label,
+  kind: wallet.kind,
+  previousPeriodBill: wallet.previousPeriodBill,
+  wallet,
+});
+
 interface SavingOption extends CategoryOption {
   walletId: string;
   balance: number;
@@ -291,7 +303,7 @@ const FORM_SECTIONS: Record<CreateType, FormSectionDefinition[]> = {
   ],
   piutang: [
     { title: 'Pihak peminjam', keys: ['person', 'source'] },
-    { title: 'Nilai & waktu', keys: ['amount', 'date'] },
+    { title: 'Nilai & waktu', keys: ['amount', 'lockedAmount', 'date'] },
   ],
   budget: [
     { title: 'Informasi anggaran', keys: ['name'] },
@@ -351,7 +363,8 @@ const fieldIsRequired = (field: FieldDefinition, form: Record<string, string> = 
   ].includes(field.key);
 };
 
-const RECEIVABLE_SETTLEMENT_CATEGORY = 'Reimbursement / Pelunasan Piutang';
+/** Field yang nilainya id database: tanpa label yang cocok, id-nya tidak boleh tampil. */
+const ID_FIELDS = new Set(['walletId', 'toWalletId', 'savingId', 'budgetId', 'receivableId']);
 
 const UICtx = createContext<UI | null>(null);
 
@@ -662,7 +675,13 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
     installmentOptions,
     cardPeriod,
   );
-  const [walletOptions, setWalletOptions] = useState<WalletOption[]>([]);
+  const [activeWalletOptions, setActiveWalletOptions] = useState<WalletOption[]>([]);
+  // Dompet arsip hanya ikut selama transaksi yang memakainya sedang diedit.
+  const [linkedWallets, setLinkedWallets] = useState<WalletOption[]>([]);
+  const walletOptions = useMemo(
+    () => (linkedWallets.length > 0 ? [...activeWalletOptions, ...linkedWallets] : activeWalletOptions),
+    [activeWalletOptions, linkedWallets],
+  );
   const [walletsLoaded, setWalletsLoaded] = useState(false);
   const [debitWalletOptions, setDebitWalletOptions] = useState<Array<{ value: string; label: string }>>([]);
   const [savingOptions, setSavingOptions] = useState<SavingOption[]>([]);
@@ -674,6 +693,11 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
   const [periodBudgetSource, setPeriodBudgetSource] = useState('');
   const [periodCopyBudgetIds, setPeriodCopyBudgetIds] = useState<string[]>([]);
   const [receivableOptions, setReceivableOptions] = useState<CategoryOption[]>([]);
+  const [receivableRecords, setReceivableRecords] = useState<ReceivableRecord[]>([]);
+  // Transaksi yang sedang diedit beserta label entitas yang ditautnya. Piutang lunas dan
+  // dompet arsip tidak ada di daftar pilihan, tetapi tetap harus terbaca di form edit.
+  const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
+  const [linkedOptions, setLinkedOptions] = useState<Record<string, CategoryOption>>({});
   const [noteSuggestions, setNoteSuggestions] = useState<string[]>([]);
   const [debtorSuggestions, setDebtorSuggestions] = useState<string[]>([]);
   const [openSuggest, setOpenSuggest] = useState<string | null>(null);
@@ -1199,7 +1223,8 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
         isTransfer(form)
         && walletOptions.some((wallet) => wallet.value === form.walletId && wallet.kind === 'credit');
       const isBudgetable = (form: Record<string, string>) =>
-        (isExpense(form) && !(usesCreditCard(form) && form.isInstallment === 'yes'))
+        // Piutang akan dikembalikan, jadi tidak merealisasikan anggaran.
+        (isExpense(form) && form.pillar !== 'Receivables' && !(usesCreditCard(form) && form.isInstallment === 'yes'))
         || (isTransfer(form) && Boolean(form.toWalletId) && !isCreditPayment(form) && !isCashAdvance(form));
       const defaultWalletId = prefs.defaultWalletId || '';
       const today = new Date().toISOString().slice(0, 10);
@@ -1711,11 +1736,25 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           description: 'Catat uang yang harus dikembalikan kepada kamu.',
           fields: [
             { key: 'person', label: 'Nama orang', placeholder: 'Contoh: Budi' },
-            { key: 'amount', label: 'Nominal', type: 'number', hint: 'Dicatat sebagai piutang; saldo dompet tidak berubah.' },
+            {
+              key: 'amount',
+              label: 'Nominal',
+              type: 'number',
+              hint: 'Dicatat sebagai piutang; saldo dompet tidak berubah.',
+              showIf: (f) => f.receivableEdit !== 'locked',
+            },
+            {
+              key: 'lockedAmount',
+              label: 'Nominal',
+              type: 'computed',
+              computedValue: (f) => formatIDR(toNumber(f.amount)),
+              hint: 'Mengikuti transaksi asalnya, yang tidak bisa diubah dari sini.',
+              showIf: (f) => f.receivableEdit === 'locked',
+            },
             { key: 'source', label: 'Sumber', placeholder: 'Pinjaman / split bill' },
-            { key: 'date', label: 'Tanggal', type: 'date' },
+            { key: 'date', label: 'Tanggal', type: 'date', showIf: (f) => !f.receivableEdit },
           ],
-          defaults: { person: '', amount: '', source: '', date: '' },
+          defaults: { person: '', amount: '', source: '', date: '', receivableEdit: '' },
         },
         budget: {
           title: 'anggaran',
@@ -1904,6 +1943,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
 
   useEffect(() => {
     repos.receivables.list().then((receivables) => {
+      setReceivableRecords(receivables);
       setReceivableOptions(
         receivables
           .filter((entry) => entry.status ? entry.status === 'open' || entry.status === 'partial' : !entry.settled)
@@ -1947,13 +1987,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
   useEffect(() => {
     setWalletsLoaded(false);
     repos.wallets.list().then((wallets) => {
-      setWalletOptions(wallets.map((wallet) => ({
-        value: wallet.id,
-        label: wallet.name,
-        kind: wallet.kind,
-        previousPeriodBill: wallet.previousPeriodBill,
-        wallet,
-      })));
+      setActiveWalletOptions(wallets.map((wallet) => walletOption(wallet)));
       setDebitWalletOptions(
         wallets.filter((w) => w.kind === 'debit').map((wallet) => ({ value: wallet.id, label: wallet.name })),
       );
@@ -2090,9 +2124,39 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
     }
     setCreditPaymentInstallments({});
     setOriginalCreditPaymentInstallments({});
+    setEditingTransaction(null);
+    setLinkedOptions({});
+    setLinkedWallets([]);
     setForm({ ...config.defaults, ...presetDate, ...savedDraft, ...presetSavingTransfer });
     setFormDraftReady(true);
     if (!create.id) return;
+    let cancelled = false;
+
+    const loadLinked = async (transaction: Transaction) => {
+      const [wallets, savings, budget, receivable] = await Promise.all([
+        repos.wallets.list(),
+        transaction.savingId ? repos.savings.list() : [],
+        transaction.budgetId ? repos.budgets.get(transaction.budgetId) : null,
+        transaction.settlesReceivableId ? repos.receivables.get(transaction.settlesReceivableId) : null,
+      ]);
+      const archivedIds = [...new Set([transaction.walletId, transaction.toWalletId])]
+        .filter((id): id is string => Boolean(id) && !wallets.some((wallet) => wallet.id === id));
+      const archived = (await Promise.all(archivedIds.map((id) => repos.wallets.get(id))))
+        .filter((wallet): wallet is Wallet => wallet !== null);
+      const options: Record<string, CategoryOption> = {};
+      const saving = savings.find((entry) => entry.id === transaction.savingId);
+      if (saving?.archived) options.savingId = { value: saving.id, label: `${saving.name} (diarsipkan)` };
+      if (budget) options.budgetId = { value: budget.id, label: budget.category };
+      if (receivable) {
+        // Sisa sebelum pelunasan ini dicatat, karena nominal inilah yang sedang diedit.
+        const outstanding = receivable.amount - (receivable.paid ?? 0) + transaction.amount;
+        options.receivableId = {
+          value: receivable.id,
+          label: `${receivable.person} · ${formatIDR(outstanding)} (${receivable.source})`,
+        };
+      }
+      return { options, wallets: archived.map((wallet) => walletOption(wallet, `${wallet.name} (diarsipkan)`)) };
+    };
 
     const load = async () => {
       let data: unknown = null;
@@ -2107,7 +2171,23 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
       if (create.type === 'transaksi' || create.type === 'transfer') {
         data = await repos.transactions.get(create.id!);
       }
-      if (!data) return;
+      if (!data || cancelled) return;
+      const isTransaction = create.type === 'transaksi' || create.type === 'transfer';
+      if (isTransaction && create.isEdit) {
+        // Dompet arsip harus sudah ada di daftar sebelum form diisi: jenis dompetnya menentukan
+        // field cicilan dan alokasi pembayaran mana yang tampil.
+        const transaction = data as Transaction;
+        try {
+          const linked = await loadLinked(transaction);
+          if (cancelled) return;
+          setLinkedOptions(linked.options);
+          setLinkedWallets(linked.wallets);
+        } catch (caught) {
+          if (cancelled) return;
+          notify(caught instanceof Error ? caught.message : 'Gagal memuat data terkait');
+        }
+        setEditingTransaction(transaction);
+      }
       const record = data as Record<string, unknown>;
       const storedAllocations = (record.creditPaymentInstallments ?? []) as NonNullable<Transaction['creditPaymentInstallments']>;
       const allocationState = Object.fromEntries(storedAllocations.map((allocation) => [
@@ -2155,7 +2235,8 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
             if (field.key === 'installmentPaidMonths') {
               value = record.installmentInitialPaidMonths ?? record.installmentPaidMonths;
             }
-            if (field.key === 'receivableId') value = record.settlesReceivableId;
+            // Duplikat pelunasan harus memilih piutangnya lagi; yang lama sudah terlunasi.
+            if (field.key === 'receivableId') value = create.isEdit ? record.settlesReceivableId : undefined;
             if (field.key === 'name' && create.type === 'budget') value = record.category;
             if (field.key === 'noEndDate' && create.type === 'subscription') {
               value = record.endDate ? 'no' : 'yes';
@@ -2173,9 +2254,17 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
       const spread = create.type === 'subscription'
         ? null
         : spreadCategory(storedCategory, record.type as string | undefined);
-      setForm({ ...config.defaults, ...loaded, ...(spread ?? {}), ...savedDraft });
+      // Tautan piutang yang menentukan jenisnya, bukan nama kategori yang tersimpan.
+      const settlement = isTransaction && record.settlesReceivableId
+        ? { incomePillar: 'Other Income', incomeCategory: RECEIVABLE_SETTLEMENT_CATEGORY }
+        : null;
+      const receivableEdit = create.type === 'piutang' && create.isEdit
+        ? { receivableEdit: (data as ReceivableRecord).manual ? 'manual' : 'locked' }
+        : null;
+      setForm({ ...config.defaults, ...loaded, ...(spread ?? {}), ...settlement, ...receivableEdit, ...savedDraft });
     };
     void load();
+    return () => { cancelled = true; };
     // `repos` dan `formConfig` sengaja bukan dependency: keduanya dapat memperoleh
     // identitas baru saat token/options disegarkan. Form hanya boleh diinisialisasi
     // ulang ketika pengguna membuka descriptor form baru atau sheet berubah.
@@ -2439,7 +2528,8 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           return;
         }
         const amount = installmentTerms?.monthlyAmount ?? toNumber(form.amount);
-        if (isCreditPayment) {
+        // Pembayaran yang sudah diposting boleh disimpan lagi selama nominalnya tidak naik.
+        if (isCreditPayment && amount > postedPaymentAmount) {
           const destinationCard = walletOptions.find((wallet) => wallet.value === form.toWalletId);
           const paymentsThisPeriod = transactionOptions
             .filter((transaction) => transaction.type === 'transfer'
@@ -2480,6 +2570,11 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           return;
         }
         const isPiutang = type === 'expense' && form.pillar === 'Receivables';
+        // Talangan sebagian tidak punya field di form ini, jadi porsinya dipertahankan.
+        const partialOwed = shouldUpdate && type === 'expense' && !isPiutang
+          && (editingTransaction?.owedAmount ?? 0) < (editingTransaction?.amount ?? 0)
+          ? editingTransaction?.owedAmount
+          : undefined;
         const category = isTransfer
           ? ''
           : type === 'income'
@@ -2503,7 +2598,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
           labels: isCreditPayment ? [CREDIT_CARD_PAYMENT_TAG]
             : cashAdvanceCard ? [CASH_ADVANCE_TAG]
               : isTransfer ? [] : [category],
-          budgetId: ((type === 'expense' && installmentTenorMonths === undefined)
+          budgetId: ((type === 'expense' && !isPiutang && installmentTenorMonths === undefined)
             || (isTransfer && !isCreditPayment && !cashAdvanceCard))
             && form.includeBudget === 'yes'
             ? form.budgetId
@@ -2525,9 +2620,13 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
             ? 'other' as const
             : form.benefitScope === 'shared' ? 'shared' as const : 'self' as const,
           note: form.note.trim() || undefined,
-          recipient: isPiutang ? form.debtor.trim() || undefined : undefined,
-          isReceivable: isPiutang || undefined,
-          owedAmount: isPiutang ? amount : undefined,
+          recipient: isPiutang
+            ? form.debtor.trim() || undefined
+            : partialOwed
+              ? editingTransaction?.recipient
+              : receivableRecords.find((entry) => entry.id === settlesReceivableId)?.person,
+          isReceivable: isPiutang || Boolean(partialOwed) || undefined,
+          owedAmount: isPiutang ? amount : partialOwed && Math.min(partialOwed, amount),
           settlesReceivableId,
           date: toIso(form.date),
         };
@@ -2627,16 +2726,17 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
       }
 
       if (create.type === 'piutang') {
-        const payload = {
-          person: form.person.trim(),
-          amount: toNumber(form.amount),
-          source: form.source.trim() || 'Pinjaman',
-          date: toIso(form.date),
-          settled: false,
-        };
+        const details = { person: form.person.trim(), source: form.source.trim() || 'Pinjaman' };
         shouldUpdate
-          ? await repos.receivables.update(id!, payload)
-          : await repos.receivables.create(payload);
+          ? await repos.receivables.update(id!, form.receivableEdit === 'locked'
+            ? details
+            : { ...details, amount: toNumber(form.amount) })
+          : await repos.receivables.create({
+              ...details,
+              amount: toNumber(form.amount),
+              date: toIso(form.date),
+              settled: false,
+            });
       }
 
       if (create.type === 'budget') {
@@ -2754,7 +2854,41 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
     }
   };
 
+  // Piutang dari transaksi periode berjalan diedit lewat transaksinya, supaya nominal,
+  // dompet, dan piutangnya berubah bersama. Selain itu yang dibuka form piutang.
+  const editItem = () => {
+    if (item.type === 'piutang') {
+      const sourceId = receivableRecords.find((entry) => entry.id === item.id)?.sourceTransactionId;
+      const source = transactionOptions.find((transaction) => transaction.id === sourceId);
+      if (source && transactionIsInActivePeriod(source)) {
+        openCreate('transaksi', true, item.name, source.id);
+        return;
+      }
+    }
+    openCreate(item.type, true, item.name, item.id);
+  };
+
+  const editingClosedPeriod = Boolean(
+    periods.find((period) => period.id === editingTransaction?.periodId)?.closed,
+  );
+  const editingPaidInstallment = Boolean(editingTransaction) && hasInstallmentPayments(editingTransaction!);
+  // Batasnya sama dengan `transactionEditMode`; dikunci di form supaya tidak baru ditolak saat simpan.
+  const lockedFields = new Set([
+    ...(editingPaidInstallment ? ['txType', 'walletId', 'isInstallment'] : []),
+    ...(editingClosedPeriod ? [
+      'txType', 'date', 'amount', 'walletId', 'toWalletId', 'savingId', 'isInstallment',
+      'receivableId', 'includeBudget', 'budgetId',
+      ...(editingTransaction?.isReceivable ? ['pillar'] : []),
+      ...(editingTransaction?.settlesReceivableId ? ['incomePillar', 'incomeCategory'] : []),
+    ] : []),
+  ]);
+
   const currentConfig = formConfig(create.type);
+  const formDescription = editingClosedPeriod
+    ? 'Transaksi ini dari periode yang sudah ditutup. Nominal, dompet, dan tanggalnya terkunci; catatan, kategori, dan rincian lainnya tetap bisa diubah, termasuk menjadikannya piutang.'
+    : editingPaidInstallment
+      ? 'Cicilan ini sudah punya pembayaran, jadi jenis dan kartunya terkunci. Pembayarannya ikut menyesuaikan bila nominal atau tenornya diubah.'
+      : currentConfig.description;
   const creditPaymentCandidates = installmentOptions
     .filter((transaction) =>
       transaction.type === 'expense'
@@ -2802,7 +2936,10 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
     0,
     previousBillRemainingBeforeTransfer - creditPaymentAmount,
   );
-  const creditPaymentExceedsPreviousBill = creditPaymentAmount > previousBillRemainingBeforeTransfer;
+  const postedPaymentAmount = editingTransaction?.type === 'transfer'
+    && editingTransaction.toWalletId === form.toWalletId ? editingTransaction.amount : 0;
+  const creditPaymentExceedsPreviousBill = creditPaymentAmount
+    > Math.max(previousBillRemainingBeforeTransfer, postedPaymentAmount);
   const moneyFieldContext = (field: FieldDefinition): { text: string; warning?: string } | null => {
     // Semua input nominal di form memakai Rp, sehingga hint mengikuti satuan yang sama.
     const formatted = (value: number) => `${value < 0 ? '−' : ''}${formatIDR(value)}`;
@@ -3255,8 +3392,8 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
               </button>
             </>
           )}
-          {(!isArchivePeriod || item.type === 'periode') && item.type !== 'piutang' && (item.type !== 'periode' || itemPeriod?.status !== 'closed') && (
-            <button className="act" onClick={() => openCreate(item.type, true, item.name, item.id)}>
+          {(!isArchivePeriod || item.type === 'periode') && (item.type !== 'periode' || itemPeriod?.status !== 'closed') && (
+            <button className="act" onClick={editItem}>
               <span className="ax"><Pencil /></span> {t('common.edit')}
             </button>
           )}
@@ -3283,7 +3420,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
                 ? `Tarik dari ${create.name ?? 'tabungan'}`
                 : `${create.isEdit ? 'Edit' : create.duplicate ? 'Duplikat' : 'Tambah'} ${currentConfig.title}`}
           </h3>
-          <p className="lead">{currentConfig.description}</p>
+          <p className="lead">{formDescription}</p>
           <form onSubmit={(event) => void saveForm(event)}>
             <div className="form-scroll" ref={formScrollRef}>
               <div className="form-grid">
@@ -3302,11 +3439,7 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
                       const native = field.type === 'text' || field.type === 'number' || field.type === 'date' || !field.type;
                       const Wrapper = native ? 'label' : 'div';
                       const labelId = `field-label-${field.key}`;
-                      const editingCreditPaymentAllocations = create.isEdit
-                        && form.txType === 'transfer'
-                        && walletOptions.some((wallet) => wallet.value === form.toWalletId && wallet.kind === 'credit');
-                      const fieldDisabled = editingCreditPaymentAllocations
-                        && !['creditPaymentSummary', 'paymentTag', 'creditPaymentInstallments'].includes(field.key);
+                      const fieldDisabled = lockedFields.has(field.key);
                       const moneyContext = MONEY_FIELDS.has(field.key) ? moneyFieldContext(field) : null;
                       const moneyHintId = `money-hint-${create.type}-${field.key}`;
                       return (
@@ -3506,7 +3639,12 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
                     );
                   })()
                   : field.type === 'select' ? (() => {
-                    const options = field.optionsOf ? field.optionsOf(form) : field.options ?? [];
+                    const options = withLinkedOption(
+                      field.optionsOf ? field.optionsOf(form) : field.options ?? [],
+                      linkedOptions[field.key],
+                      // Piutang lama tetap bisa dipilih lagi setelah pilihannya sempat diganti.
+                      field.key === 'receivableId' ? linkedOptions[field.key]?.value : form[field.key],
+                    );
                     const selected = options.find((option) => option.value === (form[field.key] || ''));
                     const expanded = openSuggest === field.key;
                     return (
@@ -3538,7 +3676,9 @@ function Inner({ initialPreferences }: { initialPreferences?: Preferences }) {
                           aria-labelledby={labelId}
                           onClick={() => setOpenSuggest((current) => current === field.key ? null : field.key)}
                         >
-                          <span>{(selected?.label ?? form[field.key]) || t('common.choose')}</span>
+                          <span>
+                            {(selected?.label ?? (ID_FIELDS.has(field.key) ? '' : form[field.key])) || t('common.choose')}
+                          </span>
                           <Chevron />
                         </button>
                         {expanded && (
