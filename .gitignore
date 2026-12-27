@@ -69,6 +69,7 @@ next-env.d.ts
 !/supabase/migrations/202611260076_round_installments_down.sql
 !/supabase/migrations/202612270077_edit_linked_transactions.sql
 !/supabase/migrations/202612270078_convert_expense_to_receivable.sql
+!/supabase/migrations/202612270079_delete_linked_transactions.sql
 !/supabase/tests/
 /supabase/tests/*
 !/supabase/tests/database/
@@ -79,6 +80,7 @@ next-env.d.ts
 !/supabase/tests/database/011_installment_pricing.test.sql
 !/supabase/tests/database/012_credit_card_cash_advance.test.sql
 !/supabase/tests/database/013_edit_linked_transactions.test.sql
+!/supabase/tests/database/014_delete_linked_transactions.test.sql
 
 # Local database dumps and exports
 *.dump

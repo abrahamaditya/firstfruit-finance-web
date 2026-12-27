@@ -123,6 +123,10 @@ tagihan. Transfer antar kartu kredit tetap ditolak.
 - Bila transaksi dari dompet arsip berubah nominal atau dompetnya, selisihnya dipindahkan ke
   dompet yang dulu menampung sisa saldonya, dicatat sebagai transfer "Koreksi saldo …
   (diarsipkan)". Dompet arsip selalu tetap bersaldo nol.
+- **Menghapus transaksi** (`reverse_transaction`) membalik jurnalnya, hanya di periode berjalan.
+  Selisih saldo dompet arsip dipindahkan dengan cara yang sama seperti saat mengedit, piutang
+  yang sudah dihapuskan tidak aktif lagi, dan alokasi pembayaran ke cicilan yang dihapus ikut
+  dilepas. Ditolak bila uang atau dana tabungannya sudah terpakai, atau piutangnya sudah dibayar.
 - Pemasukan pelunasan piutang menambah saldo dompet, tetapi bukan **pemasukan riil**.
   Transfer dan penyesuaian saldo juga bukan pemasukan/pengeluaran riil.
 - **Pengeluaran riil** = `max(0, nominal pengeluaran − porsi piutang)`; transfer dan
